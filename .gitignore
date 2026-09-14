@@ -1,0 +1,88 @@
+# 敏感信息 - 包含 API 密钥
+config/.env
+config/agents.yaml
+**/*.key
+**/secrets/*
+**/.secrets
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# 虚拟环境
+venv/
+env/
+ENV/
+.venv
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# 操作系统
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# 日志文件
+*.log
+logs/
+
+# 数据库
+*.db
+*.sqlite
+*.sqlite3
+
+# 测试覆盖率
+htmlcov/
+.coverage
+.coverage.*
+.tox
+.pytest_cache/
+
+# 文档构建
+docs/_build/
+site/
+
+# 临时文件
+tmp/
+temp/
+*.tmp
+
+# 用户上传的文件
+data/uploads/
+data/user_files/
+
+# 本地测试数据
+test_data/
+mock_data/
+
+# Node.js 依赖（体积大，不需要上传）
+node_modules/
+package-lock.json
+
+# 日志
+*.log
+logs/
+bot.log

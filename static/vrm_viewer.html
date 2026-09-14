@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <title>VRM VMC Viewer</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #333; }
+        canvas { display: block; }
+        #info { position: absolute; top: 10px; left: 10px; color: white; font-family: Arial; background: rgba(0,0,0,0.6); padding: 6px 12px; border-radius: 4px; }
+    </style>
+</head>
+<body>
+    <div id="info">加载中...</div>
+    <script type="importmap">
+    {
+        "imports": {
+            "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+            "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/",
+            "@pixiv/three-vrm": "https://unpkg.com/@pixiv/three-vrm@2.0.0/lib/three-vrm.module.js"
+        }
+    }
+    </script>
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+        import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
+
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x333333);
+
+        const camera = new THREE.PerspectiveCamera(40, window.innerWidth / window.innerHeight, 0.1, 20);
+        camera.position.set(0, 1.2, 2.5);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(window.devicePixelRatio);
+        document.body.appendChild(renderer.domElement);
+
+        const controls = new OrbitControls(camera, renderer.domElement);
+        controls.target.set(0, 1.0, 0);
+        controls.update();
+
+        const light = new THREE.DirectionalLight(0xffffff, 1.0);
+        light.position.set(1, 2, 1);
+        scene.add(light);
+        scene.add(new THREE.AmbientLight(0x404060));
+
+        let vrm = null;
+        const loader = new THREE.GLTFLoader();
+        loader.register((parser) => new VRMLoaderPlugin(parser));
+
+        // 使用你 config/agents.yaml 里配置的 vrm.model_path
+        const vrmPath = '/static/vrm/Chocolat.vrm';
+        loader.load(
+            vrmPath,
+            (gltf) => {
+                VRMUtils.removeUnnecessaryVertices(gltf.scene);
+                VRMUtils.removeUnnecessaryJoints(gltf.scene);
+                vrm = gltf.userData.vrm;
+                scene.add(vrm.scene);
+                document.getElementById('info').textContent = '✅ 模型已加载，等待 VMC 数据...';
+            },
+            (progress) => {
+                const pct = Math.round((progress.loaded / progress.total) * 100);
+                document.getElementById('info').textContent = `⏳ 加载中 ${pct}%`;
+            },
+            (error) => {
+                console.error(error);
+                document.getElementById('info').textContent = '❌ 模型加载失败';
+            }
+        );
+
+        const ws = new WebSocket(`ws://${window.location.host}/ws/vmc`);
+
+        ws.onopen = () => {
+            console.log('WebSocket connected');
+            document.getElementById('info').textContent = '🔗 已连接，等待 VMC 数据...';
+        };
+
+        ws.onmessage = (event) => {
+            if (!vrm) return;
+            try {
+                const data = JSON.parse(event.data);
+                if (data.type === 'bone') {
+                    const bone = vrm.humanoid.getBoneNode(data.name);
+                    if (bone) {
+                        if (data.position && data.name === 'Hips') {
+                            bone.position.set(data.position[0], data.position[1], data.position[2]);
+                        }
+                        if (data.rotation) {
+                            bone.quaternion.set(data.rotation[0], data.rotation[1], data.rotation[2], data.rotation[3]);
+                        }
+                    }
+                } else if (data.type === 'blendshape') {
+                    const expr = vrm.expressionManager?.getExpression(data.name);
+                    if (expr) {
+                        expr.value = data.weight;
+                    }
+                }
+            } catch (e) {
+                console.warn('解析数据错误', e);
+            }
+        };
+
+        ws.onerror = (err) => {
+            console.error('WebSocket error', err);
+            document.getElementById('info').textContent = '❌ WebSocket 错误';
+        };
+
+        ws.onclose = () => {
+            console.log('WebSocket closed');
+            document.getElementById('info').textContent = '🔁 断开，尝试重连...';
+            setTimeout(() => location.reload(), 3000);
+        };
+
+        function animate() {
+            requestAnimationFrame(animate);
+            if (vrm) {
+                vrm.update(0);
+            }
+            controls.update();
+            renderer.render(scene, camera);
+        }
+        animate();
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+    </script>
+</body>
+</html>
