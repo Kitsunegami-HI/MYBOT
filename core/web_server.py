@@ -11,7 +11,7 @@ import threading
 from datetime import datetime
 from pathlib import Path
 from fastapi import FastAPI, Request, File, UploadFile, WebSocket, WebSocketDisconnect
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from core.bot import Bot
 
@@ -26,6 +26,11 @@ if sys.stdout.encoding != 'utf-8':
 from pythonosc import osc_server, dispatcher
 
 app = FastAPI(title="MyBot 控制面板")
+
+# ===== 鉴权：除只读展示资源外，所有页面 / API / WebSocket 都需要管理令牌 =====
+from core.auth import AuthMiddleware, LOGIN_PAGE, get_admin_token, session_cookie_header, verify_login_token
+get_admin_token()
+app.add_middleware(AuthMiddleware)
 CONFIG_PATH = Path("config/agents.yaml")
 log_messages = []
 bot: Bot = None
@@ -59,8 +64,56 @@ def load_config():
         return yaml.safe_load(f)
 
 def save_config(data: dict):
-    with open(CONFIG_PATH, "w", encoding="utf-8") as f:
+    # 先写临时文件再替换，避免写到一半崩溃留下损坏的配置
+    tmp_path = CONFIG_PATH.with_name(CONFIG_PATH.name + ".tmp")
+    with open(tmp_path, "w", encoding="utf-8") as f:
         yaml.dump(data, f, allow_unicode=True, default_flow_style=False)
+    os.replace(tmp_path, CONFIG_PATH)
+
+
+# ===== 配置脱敏与合并 =====
+SECRET_MASK = "********"
+_SECRET_HINTS = ("key", "cookie", "token", "secret", "password", "sessdata")
+
+
+def _is_secret_field(name) -> bool:
+    n = str(name).lower()
+    return any(h in n for h in _SECRET_HINTS)
+
+
+def mask_secrets(obj):
+    """返回给前端的配置：密钥类字段只显示占位符，不下发明文。"""
+    if isinstance(obj, dict):
+        out = {}
+        for k, v in obj.items():
+            if _is_secret_field(k) and isinstance(v, str) and v:
+                out[k] = SECRET_MASK
+            else:
+                out[k] = mask_secrets(v)
+        return out
+    if isinstance(obj, list):
+        return [mask_secrets(v) for v in obj]
+    return obj
+
+
+def merge_config(old, new):
+    """
+    把前端提交的（可能只是部分的）配置合并进现有配置：
+    - 字典递归合并，前端没提交的键保持原值（不会再把 minecraft / memory / B 站房间号等清空）；
+    - 值为占位符 ******** 的密钥字段保持原值；
+    - 列表和普通值直接替换。
+    """
+    if not isinstance(old, dict) or not isinstance(new, dict):
+        return new
+    merged = dict(old)
+    for k, v in new.items():
+        if v == SECRET_MASK and _is_secret_field(k):
+            continue
+        if isinstance(v, dict) and isinstance(old.get(k), dict):
+            merged[k] = merge_config(old[k], v)
+        else:
+            merged[k] = v
+    return merged
 
 # ============================================================
 # VMC OSC → WebSocket 中继
@@ -215,14 +268,17 @@ async def get_minecraft_config():
 @app.post("/api/minecraft/config")
 async def update_minecraft_config(request: Request):
     data = await request.json()
-    config = load_config()
-    config["minecraft"] = {
+    config = load_config() or {}
+    mc = config.get("minecraft") or {}
+    # 只更新表单里的这几项，保留 proactive / proactive_interval 等其它设置
+    mc.update({
         "enabled": data.get("enabled", False),
         "host": data.get("host", "127.0.0.1"),
         "port": int(data.get("port", 25565)),
         "username": data.get("username", "MyBot_AI"),
         "auth": data.get("auth", "offline")
-    }
+    })
+    config["minecraft"] = mc
     save_config(config)
     return {"status": "ok"}
 
@@ -312,12 +368,18 @@ def get_providers():
 
 @app.get("/api/config")
 def get_config():
-    return load_config()
+    return mask_secrets(load_config() or {})
 
 @app.post("/api/config")
 async def update_config(request: Request):
     data = await request.json()
-    save_config(data)
+    if not isinstance(data, dict):
+        return JSONResponse(status_code=400, content={"error": "配置格式错误"})
+    try:
+        current = load_config() or {}
+    except FileNotFoundError:
+        current = {}
+    save_config(merge_config(current, data))
     return {"status": "ok"}
 
 @app.post("/api/config/reload")
@@ -347,10 +409,8 @@ def get_status():
     if agent_plugin:
         try:
             from plugins.agent_plugin import agent
-            if agent and agent.main_ai:
-                main_tokens = agent.main_ai.total_tokens
-            if agent and agent.sub_ai:
-                sub_tokens = agent.sub_ai.total_tokens
+            if agent:
+                main_tokens, sub_tokens = agent.get_token_usage()
         except:
             pass
     return {
@@ -373,7 +433,8 @@ async def chat_with_bot(request: Request):
         return {"reply": "请输入内容~"}
     try:
         from plugins.agent_plugin import agent
-        reply = await asyncio.wait_for(agent.process_message(msg), timeout=30)
+        reply = await asyncio.wait_for(
+            agent.process_message(msg, user_id="web_console", session_id="web_console"), timeout=30)
         return {"reply": reply}
     except asyncio.TimeoutError:
         return {"reply": "AI 思考太久了，请稍后再试~"}
@@ -2120,6 +2181,31 @@ anim();
 </script>
 </body>
 </html>"""
+
+@app.get("/login", response_class=HTMLResponse)
+def login_page():
+    return HTMLResponse(LOGIN_PAGE.replace("__ERROR__", ""))
+
+
+@app.post("/login")
+async def login_submit(request: Request):
+    from urllib.parse import parse_qs
+    body = (await request.body()).decode("utf-8", errors="ignore")
+    token = (parse_qs(body).get("token") or [""])[0]
+    if not verify_login_token(token):
+        await asyncio.sleep(1)  # 减缓暴力尝试
+        return HTMLResponse(LOGIN_PAGE.replace("__ERROR__", '<div class="err">令牌错误</div>'), status_code=401)
+    resp = RedirectResponse("/", status_code=303)
+    resp.headers.append("set-cookie", session_cookie_header())
+    return resp
+
+
+@app.get("/logout")
+def logout():
+    resp = RedirectResponse("/login", status_code=303)
+    resp.headers.append("set-cookie", session_cookie_header(clear=True))
+    return resp
+
 
 @app.get("/", response_class=HTMLResponse)
 def dashboard():

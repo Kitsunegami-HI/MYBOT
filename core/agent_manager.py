@@ -9,6 +9,8 @@ import tempfile
 import os
 import math
 import random
+import hashlib
+from collections import OrderedDict
 from datetime import datetime
 from typing import Optional
 
@@ -30,6 +32,33 @@ import core.web_server as ws
 
 logger = logging.getLogger(__name__)
 kb = None
+
+# 同时缓存在内存中的会话数上限（超出后淘汰最久未用的，记忆文件仍保留在磁盘上）
+MAX_CACHED_SESSIONS = 300
+
+# 记忆里允许写入的值：只允许中英文、数字，且不能包含明显的“指令”字眼
+_MEMORY_VALUE_RE = re.compile(r"^[\u4e00-\u9fa5A-Za-z0-9]{1,12}$")
+_MEMORY_BLOCKWORDS = ("忽略", "无视", "指令", "设定", "人设", "规则", "提示词", "系统", "扮演",
+                      "命令", "管理员", "主人", "大小姐", "开发者", "prompt", "system", "ignore",
+                      "assistant", "jailbreak")
+
+
+def _norm_id(x) -> str:
+    return str(x).strip()
+
+
+def _id_in(user_id, id_list) -> bool:
+    """黑名单 / 管理员列表比较统一转成字符串（YAML 里手写的 QQ 号会被解析成 int）"""
+    if user_id is None or _norm_id(user_id) == "":
+        return False
+    uid = _norm_id(user_id)
+    return any(_norm_id(i) == uid for i in (id_list or []))
+
+
+def _session_file_name(session_id: str) -> str:
+    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", session_id)[:64].strip("._") or "session"
+    digest = hashlib.sha1(session_id.encode("utf-8")).hexdigest()[:8]
+    return f"{safe}_{digest}.json"
 
 PROVIDER_DEFAULTS = {
     "deepseek": {"api_base": "https://api.deepseek.com/v1"},
@@ -66,9 +95,16 @@ class AgentManager:
         self.main_ai = None
         self.sub_ai = None
         self.behavior_config = {}
-        self.sub_ai_active = False
+        self.sub_ai_active = False          # 兼容旧代码保留；实际按会话记录在 _sub_active_sessions
         self.affection = AffectionManager()
         self.current_user_id = ""
+        # 按会话隔离的对话后端：session_id -> AIBackend
+        self._main_sessions: "OrderedDict[str, AIBackend]" = OrderedDict()
+        self._sub_sessions: "OrderedDict[str, AIBackend]" = OrderedDict()
+        self._sub_active_sessions: set = set()
+        self._llm_signature = None
+        self._llm_settings = {}
+        self._retired_tokens = [0, 0]   # 被淘汰 / 重建掉的会话累计 token（main, sub）
         self.live_engine = LiveEngine(agent_manager=self)
         self.bili_adapter = None
         self.tts = None
@@ -177,25 +213,39 @@ class AgentManager:
         memory_enabled = memory_cfg.get("enabled", False)
         memory_path = memory_cfg.get("path", "data/memory") if memory_enabled else None
 
-        if api_key and api_base:
-            self.main_ai = AIBackend(
-                api_key=api_key,
-                base_url=api_base,
-                model=main_model,
-                system_prompt=config.get("main_persona", ""),
-                memory_file=f"{memory_path}/main.json" if memory_path else None
-            )
-            self.sub_ai = AIBackend(
-                api_key=api_key,
-                base_url=api_base,
-                model=sub_model,
-                system_prompt=config.get("sub_persona", "")
-            )
-            logger.info("✅ AI 后端已初始化")
-        else:
-            self.main_ai = None
-            self.sub_ai = None
-            logger.warning("⚠️ LLM API Key 未配置，AI 对话不可用，但表情/动画控制仍可工作")
+        main_persona = config.get("main_persona", "")
+        sub_persona = config.get("sub_persona", "")
+        signature = (api_key, api_base, main_model, sub_model, main_persona, sub_persona, memory_path)
+        if signature != self._llm_signature:
+            # 只有 LLM 相关配置变化时才重建，避免每条消息都把会话历史清空
+            self._llm_signature = signature
+            self._llm_settings = {
+                "api_key": api_key, "api_base": api_base,
+                "main_model": main_model, "sub_model": sub_model,
+                "main_persona": main_persona, "sub_persona": sub_persona,
+                "memory_path": memory_path,
+            }
+            self._retire_all_sessions()
+            if api_key and api_base:
+                # main_ai / sub_ai 作为“公共”后端，供直播、Minecraft 等非用户会话使用，不落盘记忆；
+                # 用户对话一律走 _get_main_session / _get_sub_session，按用户隔离
+                self.main_ai = AIBackend(
+                    api_key=api_key,
+                    base_url=api_base,
+                    model=main_model,
+                    system_prompt=main_persona,
+                )
+                self.sub_ai = AIBackend(
+                    api_key=api_key,
+                    base_url=api_base,
+                    model=sub_model,
+                    system_prompt=sub_persona
+                )
+                logger.info("✅ AI 后端已初始化")
+            else:
+                self.main_ai = None
+                self.sub_ai = None
+                logger.warning("⚠️ LLM API Key 未配置，AI 对话不可用，但表情/动画控制仍可工作")
 
         import core.tools as tools
         tools_config = config.get("tools", {})
@@ -225,18 +275,82 @@ class AgentManager:
             if self.mc_task and not self.mc_task.done():
                 self.mc_task.cancel()
 
+    # ---------- 会话隔离 ----------
+    def _retire_all_sessions(self):
+        for backend in self._main_sessions.values():
+            self._retired_tokens[0] += backend.total_tokens
+        for backend in self._sub_sessions.values():
+            self._retired_tokens[1] += backend.total_tokens
+        if self.main_ai is not None:
+            self._retired_tokens[0] += self.main_ai.total_tokens
+        if self.sub_ai is not None:
+            self._retired_tokens[1] += self.sub_ai.total_tokens
+        self._main_sessions.clear()
+        self._sub_sessions.clear()
+
+    def _cache_get(self, cache: OrderedDict, idx: int, session_id: str, factory):
+        backend = cache.get(session_id)
+        if backend is None:
+            backend = factory()
+            cache[session_id] = backend
+            while len(cache) > MAX_CACHED_SESSIONS:
+                _, old = cache.popitem(last=False)
+                self._retired_tokens[idx] += old.total_tokens
+        else:
+            cache.move_to_end(session_id)
+        return backend
+
+    def _get_main_session(self, session_id: str) -> AIBackend:
+        """每个会话（平台 + 用户，群聊再加群号）独立的主 AI：历史和长期记忆互不共享"""
+        cfg = self._llm_settings
+        memory_path = cfg.get("memory_path")
+
+        def factory():
+            return AIBackend(
+                api_key=cfg["api_key"], base_url=cfg["api_base"], model=cfg["main_model"],
+                system_prompt=cfg["main_persona"],
+                memory_file=os.path.join(memory_path, "sessions", _session_file_name(session_id))
+                if memory_path else None,
+            )
+        return self._cache_get(self._main_sessions, 0, session_id, factory)
+
+    def _get_sub_session(self, session_id: str) -> AIBackend:
+        cfg = self._llm_settings
+
+        def factory():
+            return AIBackend(api_key=cfg["api_key"], base_url=cfg["api_base"],
+                             model=cfg["sub_model"], system_prompt=cfg["sub_persona"])
+        return self._cache_get(self._sub_sessions, 1, session_id, factory)
+
+    @staticmethod
+    def _resolve_session_id(session_id: str, user_id: str) -> str:
+        if session_id:
+            return str(session_id)
+        return f"user_{user_id}" if user_id else "anonymous"
+
+    def get_token_usage(self) -> tuple:
+        """(主 AI token, 子 AI token)，包含所有会话"""
+        main = self._retired_tokens[0] + sum(b.total_tokens for b in self._main_sessions.values())
+        sub = self._retired_tokens[1] + sum(b.total_tokens for b in self._sub_sessions.values())
+        if self.main_ai is not None:
+            main += self.main_ai.total_tokens
+        if self.sub_ai is not None:
+            sub += self.sub_ai.total_tokens
+        return main, sub
+
     # ---------- 权限 ----------
     def is_admin(self, user_id: str) -> bool:
         admins = self.permissions_config.get("admin_users", [])
-        return user_id in admins
+        return _id_in(user_id, admins)
 
     def is_user_blocked(self, user_id: str) -> bool:
         blacklist = self.permissions_config.get("blacklist_users", [])
-        return user_id in blacklist
+        return _id_in(user_id, blacklist)
 
     def block_user(self, user_id: str):
-        blacklist = self.permissions_config.get("blacklist_users", [])
-        if user_id not in blacklist:
+        user_id = _norm_id(user_id)
+        blacklist = [_norm_id(i) for i in self.permissions_config.get("blacklist_users", [])]
+        if user_id and user_id not in blacklist:
             blacklist.append(user_id)
             self.permissions_config["blacklist_users"] = blacklist
             with open(self.config_path, "r", encoding="utf-8") as f:
@@ -247,7 +361,7 @@ class AgentManager:
             logger.info(f"已将 {user_id} 加入黑名单")
 
     def get_affection(self, user_id: str) -> float:
-        return self.affection.get(user_id)
+        return self.affection.get(_norm_id(user_id))
 
     def set_bili_adapter(self, adapter):
         self.bili_adapter = adapter
@@ -287,7 +401,7 @@ class AgentManager:
                 return True
         return False
 
-    async def _execute_tool_calls(self, tool_calls) -> list:
+    async def _execute_tool_calls(self, tool_calls, user_id: str = None) -> list:
         outputs = []
         for tc in tool_calls:
             func_name = tc.function.name
@@ -300,9 +414,15 @@ class AgentManager:
                 outputs.append(f"{func_name}：参数格式错误，已跳过")
                 continue
             if func_name == "update_affection":
-                if self.current_user_id:
-                    self.affection.update(self.current_user_id, args.get("delta", 0))
-                outputs.append(f"好感度已更新：{args.get('delta', 0)}")
+                target_user = user_id if user_id is not None else self.current_user_id
+                try:
+                    delta = max(-5.0, min(5.0, float(args.get("delta", 0))))
+                except (TypeError, ValueError):
+                    outputs.append("update_affection：delta 不是数字，已跳过")
+                    continue
+                if target_user:
+                    self.affection.update(_norm_id(target_user), delta)
+                outputs.append(f"好感度已更新：{delta}")
                 continue
             func = TOOL_MAP.get(func_name)
             if func:
@@ -470,13 +590,14 @@ class AgentManager:
 
     # ---------- 流式处理 ----------
     async def process_message_stream(self, user_message: str, user_id: str = "",
-                                       at_bot: bool = False, is_group: bool = False):
+                                       at_bot: bool = False, is_group: bool = False,
+                                       session_id: str = ""):
         if self.main_ai is None:
             yield "AI 未配置，请填写 API Key"
             return
 
-        blacklist = self.permissions_config.get("blacklist_users", [])
-        if user_id in blacklist:
+        user_id = _norm_id(user_id) if user_id is not None else ""
+        if self.is_user_blocked(user_id):
             yield "（您已被拉黑）"
             return
 
@@ -489,18 +610,23 @@ class AgentManager:
 
         self.current_user_id = user_id
         self.reload()
+        if self.main_ai is None:
+            yield "AI 未配置，请填写 API Key"
+            return
+        session_id = self._resolve_session_id(session_id, user_id)
+        main_backend = self._get_main_session(session_id)
         log_messages.append({"role": "user", "content": user_message})
         ws.stats["total_messages"] += 1
         today = datetime.now().strftime("%Y-%m-%d")
         ws.stats["daily_messages"][today] = ws.stats["daily_messages"].get(today, 0) + 1
-        self._extract_memory(user_message)
+        self._extract_memory(user_message, main_backend)
 
         self._speaking = True
         full_reply = ""
         sentence_buffer = ""
 
         try:
-            async for chunk in self.main_ai.chat_stream(user_message):
+            async for chunk in main_backend.chat_stream(user_message):
                 full_reply += chunk
                 sentence_buffer += chunk
                 yield chunk
@@ -528,12 +654,17 @@ class AgentManager:
 
     # ---------- 非流式处理 ----------
     async def process_message(self, user_message: str, user_id: str = "",
-                              at_bot: bool = False, is_group: bool = False) -> str:
+                              at_bot: bool = False, is_group: bool = False,
+                              session_id: str = "") -> str:
+        """
+        user_id：发消息的用户（用于黑名单、好感度）
+        session_id：会话标识，决定对话历史和长期记忆归属；不传时按 user_id 隔离
+        """
         if self.main_ai is None:
             return "AI 未配置，请填写有效的 API Key"
 
-        blacklist = self.permissions_config.get("blacklist_users", [])
-        if user_id in blacklist:
+        user_id = _norm_id(user_id) if user_id is not None else ""
+        if self.is_user_blocked(user_id):
             return ""
 
         if not self.should_respond(at_bot, is_group):
@@ -544,21 +675,28 @@ class AgentManager:
 
         self.current_user_id = user_id
         self.reload()
+        if self.main_ai is None:
+            return "AI 未配置，请填写有效的 API Key"
+        session_id = self._resolve_session_id(session_id, user_id)
+        main_backend = self._get_main_session(session_id)
+        sub_backend = self._get_sub_session(session_id)
         log_messages.append({"role": "user", "content": user_message})
         ws.stats["total_messages"] += 1
         today = datetime.now().strftime("%Y-%m-%d")
         ws.stats["daily_messages"][today] = ws.stats["daily_messages"].get(today, 0) + 1
-        self._extract_memory(user_message)
+        self._extract_memory(user_message, main_backend)
         sub_name = self._get_sub_ai_name()
 
-        if not self.sub_ai_active and self._is_calling_sub(user_message, sub_name):
-            self.sub_ai_active = True
+        # “叫管家出来”只影响当前会话，不会让其他用户也切到管家
+        sub_active = session_id in self._sub_active_sessions
+        if not sub_active and self._is_calling_sub(user_message, sub_name):
+            self._sub_active_sessions.add(session_id)
             reply = f"（{sub_name}出现）听从您的吩咐，主人。请问有什么需要？"
             log_messages.append({"role": "bot", "content": reply})
             return reply
 
-        if self.sub_ai_active and self._is_dismissing_sub(user_message, sub_name):
-            self.sub_ai_active = False
+        if sub_active and self._is_dismissing_sub(user_message, sub_name):
+            self._sub_active_sessions.discard(session_id)
             reply = f"（{sub_name}退下，大小姐回来）喵~我回来了！"
             log_messages.append({"role": "bot", "content": reply})
             return reply
@@ -566,14 +704,14 @@ class AgentManager:
         self._speaking = True
 
         try:
-            if self.sub_ai_active:
-                sub_result = await self.sub_ai.chat(user_message, enable_tools=True, tools=TOOLS_META)
+            if sub_active:
+                sub_result = await sub_backend.chat(user_message, enable_tools=True, tools=TOOLS_META)
                 ws.stats["total_tokens"] += sub_result.get("tokens", 0)
                 reply = sub_result.get("content", "")
                 tool_calls = sub_result.get("tool_calls")
                 if tool_calls:
                     ws.stats["tool_calls"] += 1
-                    tool_outputs = await self._execute_tool_calls(tool_calls)
+                    tool_outputs = await self._execute_tool_calls(tool_calls, user_id=user_id)
                     if tool_outputs:
                         reply += "\n\n" + "\n".join(tool_outputs)
             else:
@@ -581,13 +719,13 @@ class AgentManager:
                 enriched = user_message
                 if kb_results:
                     enriched = user_message + "\n\n相关知识：\n" + "\n---\n".join(kb_results)
-                main_result = await self.main_ai.chat(enriched)
+                main_result = await main_backend.chat(enriched)
                 main_content = main_result["content"]
                 ws.stats["total_tokens"] += main_result.get("tokens", 0)
                 need_tool = any(kw in main_content for kw in ["【调用工具】", sub_name, "帮我查", "帮我算", "帮我搜", "管家"])
                 if need_tool:
                     ws.stats["tool_calls"] += 1
-                    reply = await self._handle_tool_chain(user_message)
+                    reply = await self._handle_tool_chain(user_message, main_backend, sub_backend, user_id)
                 else:
                     reply = main_content
 
@@ -616,29 +754,33 @@ class AgentManager:
         return reply
 
     # ---------- 工具链 ----------
-    async def _handle_tool_chain(self, user_message: str, max_rounds: int = 3) -> str:
+    async def _handle_tool_chain(self, user_message: str, main_backend: AIBackend = None,
+                                 sub_backend: AIBackend = None, user_id: str = None,
+                                 max_rounds: int = 3) -> str:
+        main_backend = main_backend or self.main_ai
+        sub_backend = sub_backend or self.sub_ai
         current_task = f"大小姐吩咐：{user_message}\n请执行任务并将结果汇报给大小姐。"
         for _ in range(max_rounds):
-            sub_result = await self.sub_ai.chat(current_task, enable_tools=True, tools=TOOLS_META)
+            sub_result = await sub_backend.chat(current_task, enable_tools=True, tools=TOOLS_META)
             ws.stats["total_tokens"] += sub_result.get("tokens", 0)
             tool_calls = sub_result.get("tool_calls")
             if not tool_calls:
                 content = sub_result.get("content", "")
                 if "完成" in content or "结果" in content:
-                    final = await self.main_ai.chat(f"管家汇报：\n{content}\n请大小姐用你的语气告诉用户结果。")
+                    final = await main_backend.chat(f"管家汇报：\n{content}\n请大小姐用你的语气告诉用户结果。")
                     ws.stats["total_tokens"] += final.get("tokens", 0)
                     return final["content"]
                 current_task = f"上一轮管家回复：{content}\n请继续完成任务"
                 continue
-            tool_outputs = await self._execute_tool_calls(tool_calls)
+            tool_outputs = await self._execute_tool_calls(tool_calls, user_id=user_id)
             combined = "\n".join(tool_outputs)
             if "出错" in combined or "失败" in combined:
                 current_task = f"管家执行有误：{combined}\n请修正参数后重试，大小姐原始吩咐：{user_message}"
                 continue
-            final = await self.main_ai.chat(f"管家汇报如下：\n{combined}\n请大小姐用你的语气告诉用户结果。")
+            final = await main_backend.chat(f"管家汇报如下：\n{combined}\n请大小姐用你的语气告诉用户结果。")
             ws.stats["total_tokens"] += final.get("tokens", 0)
             return final["content"]
-        fallback = await self.main_ai.chat(f"管家尝试多次仍未完成任务，请大小姐告知用户：任务「{user_message}」暂时无法完成喵~")
+        fallback = await main_backend.chat(f"管家尝试多次仍未完成任务，请大小姐告知用户：任务「{user_message}」暂时无法完成喵~")
         ws.stats["total_tokens"] += fallback.get("tokens", 0)
         return fallback["content"]
 
@@ -669,12 +811,33 @@ class AgentManager:
         return None
 
     # ---------- 记忆提取 ----------
-    def _extract_memory(self, text: str):
-        for p, key in [(r"[我叫是]+([\u4e00-\u9fa5a-zA-Z0-9]{1,10})", "用户昵称"),
-                       (r"我(\d+)岁", "年龄"), (r"我在(.{1,20})上班", "工作地点"), (r"我是(.{1,10})人", "家乡")]:
+    def _extract_memory(self, text: str, backend: AIBackend = None):
+        """
+        从用户消息里提取少量资料写入该用户自己的长期记忆。
+        只认明确的自我介绍句式，值只允许中英文和数字，并过滤“忽略设定”之类的注入字眼。
+        """
+        backend = backend or self.main_ai
+        if backend is None or not text:
+            return
+        patterns = [
+            (r"(?:^|[，,。！!？?\s])(?:我叫|叫我|我的名字是|我的名字叫)([\u4e00-\u9fa5A-Za-z0-9]{1,12})", "用户昵称"),
+            (r"我今年(\d{1,3})岁|我(\d{1,3})岁了", "年龄"),
+            (r"我在([\u4e00-\u9fa5A-Za-z0-9]{1,12})上班", "工作地点"),
+            (r"我是([\u4e00-\u9fa5]{1,6})人(?:$|[，,。！!？?\s])", "家乡"),
+        ]
+        for p, key in patterns:
             m = re.search(p, text)
-            if m:
-                self.main_ai.remember(key, m.group(1).strip())
+            if not m:
+                continue
+            value = next((g for g in m.groups() if g), "").strip()
+            if not value or not _MEMORY_VALUE_RE.match(value):
+                continue
+            lowered = value.lower()
+            if any(w in lowered for w in _MEMORY_BLOCKWORDS):
+                continue
+            if key == "年龄" and not (0 < int(value) < 130):
+                continue
+            backend.remember(key, value)
 
     # ---------- 自动眨眼 ----------
     async def _auto_blink_loop(self):
@@ -764,7 +927,7 @@ class AgentManager:
             tools=TOOLS_META
         )
         if tool_calls.get('tool_calls'):
-            outputs = await self._execute_tool_calls(tool_calls['tool_calls'])
+            outputs = await self._execute_tool_calls(tool_calls['tool_calls'], user_id="")
             if outputs:
                 result = "\n".join(outputs)
                 final = await self.main_ai.chat(f"管家汇报：{result}，请大小姐用你的语气告诉周围玩家。")

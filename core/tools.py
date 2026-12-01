@@ -1,5 +1,6 @@
 # core/tools.py
 import ast
+import os
 import math
 import operator
 import requests
@@ -319,6 +320,11 @@ def update_affection(delta: float) -> str:
     """好感度更新工具（由 AgentManager 拦截处理）"""
     return f"好感度变化：{delta}"
 
+def _internal_auth_headers() -> dict:
+    """内部调用本机 Web API 时附带管理令牌（Web 控制台已启用鉴权）"""
+    return {"X-MyBot-Token": os.environ.get("MYBOT_ADMIN_TOKEN", "")}
+
+
 def play_animation(animation_id: str) -> str:
     """
     切换 VRM 皮套的动画。
@@ -329,6 +335,7 @@ def play_animation(animation_id: str) -> str:
             async with aiohttp.ClientSession() as session:
                 await session.post(
                     "http://127.0.0.1:8000/api/avatar/control",
+                    headers=_internal_auth_headers(),
                     json={"animation": animation_id},
                     timeout=aiohttp.ClientTimeout(total=1)
                 )
@@ -353,6 +360,7 @@ def minecraft_command(command: str) -> str:
             async with aiohttp.ClientSession() as session:
                 await session.post(
                     "http://127.0.0.1:8000/api/minecraft/command",
+                    headers=_internal_auth_headers(),
                     json={"command": command},
                     timeout=aiohttp.ClientTimeout(total=2)
                 )
