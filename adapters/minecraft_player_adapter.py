@@ -27,7 +27,7 @@ class MinecraftPlayerAdapter(Adapter):
         self.nearby_players = []
 
     async def start(self):
-        print(f"⛏️ Minecraft 适配器启动，连接 {self.ws_url} ...")
+        print(f"⛏️ Minecraft 适配器启动，连接 {self.ws_url.split('?', 1)[0]} ...")
         while True:
             try:
                 async with websockets.connect(self.ws_url) as ws:

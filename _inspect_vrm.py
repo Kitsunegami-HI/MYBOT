@@ -1,8 +1,10 @@
 # -*- coding: utf-8 -*-
 """临时脚本：解析 Chocolat.vrm，列出模型支持的表情预设"""
-import struct, json
+import os, struct, json, sys
 
-path = r"C:\Users\shwsw\Desktop\mybot\static\vrm\Chocolat.vrm"
+# 用法：python _inspect_vrm.py [vrm 文件路径]，默认解析项目内的 static/vrm/Chocolat.vrm
+path = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "static", "vrm", "Chocolat.vrm")
 data = open(path, "rb").read()
 print("魔数:", data[:4], "大小:", len(data) // 1024, "KB")
 version, total = struct.unpack_from("<II", data, 4)

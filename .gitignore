@@ -86,3 +86,14 @@ package-lock.json
 *.log
 logs/
 bot.log
+
+# ===== 运行时数据 / 个人数据（不要提交到仓库）=====
+# 聊天记忆、好感度、知识库、日志等都可能包含真实用户的隐私
+data/
+backups/
+plugins/storage/
+plugins/configs/
+static/minecraft/packs/
+config/*.tmp
+# 本地一次性补丁脚本（常含本机绝对路径）
+_patch_*.py

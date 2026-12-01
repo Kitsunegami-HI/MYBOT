@@ -58,16 +58,59 @@ async def main():
     asyncio.create_task(bot.run())
     print("🎯 Bot 正在运行...")
 
-    # 启动 Web 服务
-    print("🌐 Web 仪表盘: http://127.0.0.1:8000")
-    print("📡 VMC WebSocket: ws://127.0.0.1:8000/ws/vmc")
-    print("📺 VRM 预览: http://127.0.0.1:8000/vrm-viewer")
-    print("⛏️ Minecraft 桥接 WebSocket: ws://127.0.0.1:8000/ws/minecraft")
+    # 启动 Web 服务（默认只监听本机；需要局域网访问时设置 MYBOT_WEB_HOST 或 agents.yaml 的 web.host）
+    host, port = _get_web_bind()
+    from core.auth import get_admin_token
+    token = get_admin_token()
+    shown_host = "127.0.0.1" if host in ("0.0.0.0", "::", "") else host
+    print(f"🌐 Web 仪表盘: http://{shown_host}:{port}  （监听 {host}）")
+    print(f"🔑 首次登录请打开: http://{shown_host}:{port}/?token={token}")
+    print("   （管理令牌保存在 config/.env 的 MYBOT_ADMIN_TOKEN，请勿外传）")
+    print(f"📡 VMC WebSocket: ws://{shown_host}:{port}/ws/vmc")
+    print(f"📺 VRM 预览: http://{shown_host}:{port}/vrm-viewer")
+    print(f"⛏️ Minecraft 桥接 WebSocket: ws://{shown_host}:{port}/ws/minecraft")
+    if host in ("0.0.0.0", "::"):
+        print("⚠️ Web 控制台正在监听所有网卡，局域网内其他设备可以访问登录页，请勿把该端口映射到公网")
     print("=" * 50)
 
-    config = uvicorn.Config(app, host="0.0.0.0", port=8000, log_level="info", access_log=True)
+    config = uvicorn.Config(app, host=host, port=port, log_level="info", access_log=True)
+    _install_access_log_redaction()
     server = uvicorn.Server(config)
     await server.serve()
+
+
+def _get_web_bind():
+    """Web 监听地址：环境变量 MYBOT_WEB_HOST/MYBOT_WEB_PORT > agents.yaml 的 web.host/web.port > 127.0.0.1:8000"""
+    web_cfg = {}
+    try:
+        import yaml
+        with open("config/agents.yaml", "r", encoding="utf-8") as f:
+            web_cfg = (yaml.safe_load(f) or {}).get("web", {}) or {}
+    except Exception:
+        pass
+    host = os.environ.get("MYBOT_WEB_HOST") or web_cfg.get("host") or "127.0.0.1"
+    try:
+        port = int(os.environ.get("MYBOT_WEB_PORT") or web_cfg.get("port") or 8000)
+    except (TypeError, ValueError):
+        port = 8000
+    return str(host), port
+
+
+def _install_access_log_redaction():
+    """访问日志里隐藏 ?token=xxx，避免管理令牌写进日志"""
+    import logging
+    import re
+
+    pattern = re.compile(r"(token=)[^&\s]+")
+
+    class _RedactToken(logging.Filter):
+        def filter(self, record):
+            if isinstance(record.args, tuple):
+                record.args = tuple(pattern.sub(r"\1***", a) if isinstance(a, str) else a
+                                    for a in record.args)
+            return True
+
+    logging.getLogger("uvicorn.access").addFilter(_RedactToken())
 
 
 async def load_adapters(bot: Bot):
@@ -143,7 +186,13 @@ async def load_adapters(bot: Bot):
     if mc_cfg.get("enabled", False):
         try:
             from adapters.minecraft_player_adapter import MinecraftPlayerAdapter
-            adapter = MinecraftPlayerAdapter(ws_url="ws://127.0.0.1:8000/ws/minecraft")
+            from urllib.parse import quote
+            from core.auth import get_admin_token
+            web_host, web_port = _get_web_bind()
+            if web_host in ("0.0.0.0", "::", ""):
+                web_host = "127.0.0.1"
+            adapter = MinecraftPlayerAdapter(
+                ws_url=f"ws://{web_host}:{web_port}/ws/minecraft?token={quote(get_admin_token())}")
             bot.add_adapter(adapter)
             if agent_manager:
                 agent_manager.set_mc_adapter(adapter)

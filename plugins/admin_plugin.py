@@ -35,7 +35,7 @@ async def cmd_ban(event, args, plugin=None):
     with open(config_path, "r", encoding="utf-8") as f:
         config = yaml.safe_load(f)
     perms = config.get("permissions", {})
-    blacklist = perms.get("blacklist_users", [])
+    blacklist = [str(i).strip() for i in perms.get("blacklist_users", [])]
     if target_id not in blacklist:
         blacklist.append(target_id)
         perms["blacklist_users"] = blacklist
@@ -70,7 +70,7 @@ async def cmd_unban(event, args, plugin=None):
     with open(config_path, "r", encoding="utf-8") as f:
         config = yaml.safe_load(f)
     perms = config.get("permissions", {})
-    blacklist = perms.get("blacklist_users", [])
+    blacklist = [str(i).strip() for i in perms.get("blacklist_users", [])]
     if target_id in blacklist:
         blacklist.remove(target_id)
         perms["blacklist_users"] = blacklist
@@ -90,8 +90,11 @@ async def cmd_admin(event, args, plugin=None):
         await _reply(event, "系统错误")
         return
     from plugins.agent_plugin import agent
-    admins = agent.permissions_config.get("admin_users", [])
-    blacklist = agent.permissions_config.get("blacklist_users", [])
+    if not agent.is_admin(event.user_id):
+        await _reply(event, "权限不足")
+        return
+    admins = [str(i) for i in agent.permissions_config.get("admin_users", [])]
+    blacklist = [str(i) for i in agent.permissions_config.get("blacklist_users", [])]
     await _reply(event, f"管理员：{', '.join(admins) if admins else '未设置'}\n黑名单：{', '.join(blacklist) if blacklist else '无'}")
 
 __commands__ = {

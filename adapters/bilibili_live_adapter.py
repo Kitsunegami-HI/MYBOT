@@ -110,7 +110,8 @@ class BilibiliLiveAdapter(Adapter):
                             user_message=content,
                             user_id=user_id,
                             at_bot=False,
-                            is_group=False
+                            is_group=False,
+                            session_id=f"bilibili_live_user{user_id}"
                         ):
                             full_reply += chunk
                             print(f"[流式] {chunk}", end="", flush=True)
