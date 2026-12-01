@@ -9,6 +9,25 @@
 
 切换方法：点顶栏中间的「陪伴 / 工作」页签，或者按 `Alt+1` / `Alt+2`。浏览器会记住上次用的模式。
 
+## 预览图
+
+![陪伴模式](../../docs/console-preview/companion.png)
+![工作模式](../../docs/console-preview/work.png)
+
+截图是在没有后端的情况下截的：对话区是示例对话，工作模式显示的是离线占位。重新生成截图：
+
+```bash
+pip install playwright && python -m playwright install chromium   # 第一次用时装
+python scripts/console_preview.py              # 输出 docs/console-preview/companion.png、work.png
+python scripts/console_preview.py . out mock   # 用假数据填满 8 个面板，逐个截图检查版式
+```
+
+## 示例对话与离线降级
+
+- 页面刚打开、还没有真实记录时，对话区显示一段「主人 / 琴葉」的示例对话，上方有 SAMPLE 标记，每条消息的抬头也带 SAMPLE。
+- 后端连上以后会读取 `/api/logs` 里最近的对话。只要有记录，示例对话就整段换掉；没有记录的话，发出第一条消息时示例也会清空。示例消息和真实消息不会同时出现。
+- 后端连不上时（接口返回 404 或 502/503/504、返回的不是 JSON、网络断开）不弹错误，只把顶栏状态改成红色 OFFLINE。各面板照常显示版面，数值显示为「—」，列表区域显示 STATUS OFFLINE 和对应的接口地址。后端恢复后会自动刷新。
+
 ## 启动
 
 不用另外构建，跟原来一样启动机器人就行：

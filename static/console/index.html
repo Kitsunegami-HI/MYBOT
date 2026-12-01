@@ -30,7 +30,7 @@
   </div>
 
   <div class="topbar-right">
-    <span class="sys-dot" id="sysDot" title="后端状态"></span>
+    <span class="net"><span class="sys-dot" id="sysDot" title="后端状态"></span><span class="net-tag" id="netTag">LINK</span></span>
     <span class="clock" id="clock">--:--:--</span>
     <a class="top-link" href="/classic" title="旧版控制台（完整表单）">经典版</a>
     <a class="top-link" href="/logout">退出</a>
@@ -69,7 +69,7 @@
     <div class="chat-panel">
       <div class="chat-head">
         <div>
-          <div class="chat-name" id="botName">MyBot</div>
+          <div class="chat-name" id="botName">琴葉<sup>AI</sup></div>
           <div class="chat-state"><span class="state-dot"></span><span id="chatStateText">在线 · 待命</span></div>
         </div>
         <div class="chat-tools">
@@ -182,9 +182,9 @@
           <div class="box"><h3>服务器连接</h3>
             <label class="check"><input type="checkbox" id="mcEnabled"> 启用 Minecraft 适配器</label>
             <div class="form-grid">
-              <label>地址<input type="text" id="mcHost"></label>
-              <label>端口<input type="number" id="mcPort"></label>
-              <label>玩家名<input type="text" id="mcUser"></label>
+              <label>地址<input type="text" id="mcHost" placeholder="127.0.0.1"></label>
+              <label>端口<input type="number" id="mcPort" placeholder="25565"></label>
+              <label>玩家名<input type="text" id="mcUser" placeholder="MyBot_AI"></label>
               <label>登录<select id="mcAuth"><option value="offline">离线</option><option value="microsoft">正版</option></select></label>
             </div>
             <button class="btn primary" id="mcSave">保存</button>

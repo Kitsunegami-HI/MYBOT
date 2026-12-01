@@ -541,3 +541,58 @@ body[data-mode="work"] .slot-eye::before, body[data-mode="work"] .slot-eye::afte
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0s !important; transition-duration: 0s !important; }
 }
+
+/* ---------------- 示例对话 / 降级占位 ---------------- */
+.chat-sample {
+  display: flex; align-items: center; gap: 10px; font-size: 11px; letter-spacing: .12em; color: var(--ink2);
+  padding-bottom: 10px; border-bottom: 1px dashed var(--line);
+}
+.chat-sample span {
+  font-family: var(--font-mono); font-size: 9px; letter-spacing: .25em; padding: 1px 6px;
+  border: 1px solid var(--ink); color: var(--ink);
+}
+.msg.demo .msg-meta span:first-child::after { content: " · SAMPLE"; color: var(--ink3); }
+.chat-name sup { font-family: var(--font-mono); font-size: 9px; font-weight: 400; letter-spacing: .1em; margin-left: 6px; color: var(--ink2); vertical-align: super; }
+
+.net { display: inline-flex; align-items: center; gap: 8px; }
+.net-tag { font-family: var(--font-mono); font-size: 10px; letter-spacing: .2em; color: var(--ink2); }
+body.is-offline .net-tag { color: var(--danger); }
+
+.dash { color: var(--ink3); font-weight: 400; }
+.muted { color: var(--ink3); }
+.meter.off .num { color: var(--ink3); }
+.meter.off .bar { background: repeating-linear-gradient(-45deg, var(--line) 0 1px, transparent 1px 6px), var(--bg2); }
+.bars .col.off i { height: 0 !important; }
+.bars .col.off::before { content: ""; width: 100%; max-width: 46px; height: 1px; border-top: 1px dashed var(--line-strong); margin-top: auto; }
+
+.empty-state {
+  position: relative; border: 1px dashed var(--line-strong); padding: 14px 16px; display: grid;
+  grid-template-columns: repeat(2, minmax(0, max-content)); column-gap: 36px; row-gap: 6px; align-items: baseline;
+}
+.empty-state > div { display: flex; gap: 12px; align-items: baseline; min-width: 0; }
+.empty-state span { font-size: 10px; letter-spacing: .3em; color: var(--ink2); }
+.empty-state b { font-family: var(--font-mono); font-size: 13px; font-weight: 600; letter-spacing: .08em; overflow-wrap: anywhere; }
+.empty-state > div:first-child b { color: var(--danger); }
+.empty-state p { grid-column: 1 / -1; font-size: 11px; color: var(--ink2); letter-spacing: .08em; }
+
+/* ---------------- 面板细节统一 ---------------- */
+.tile.sm .v { font-size: 18px; line-height: 39px; }
+.form-grid label input, .form-grid label select { font-size: 13px; letter-spacing: normal; color: var(--ink); }
+.form-grid .check { color: var(--ink); align-self: end; padding-bottom: 8px; }
+input[type="file"] { color: var(--ink2); letter-spacing: .04em; }
+input[type="file"]::file-selector-button {
+  margin-right: 12px; padding: 5px 12px; border: 1px solid var(--line-strong); border-radius: 0;
+  background: transparent; color: var(--ink); font: inherit; font-size: 11px; letter-spacing: .2em; cursor: pointer;
+  transition: background-color var(--t), color var(--t);
+}
+input[type="file"]::file-selector-button:hover { background: var(--ink); color: var(--bg); }
+.row > input[type="file"] { flex: 1; min-width: 0; }
+select { appearance: none; -webkit-appearance: none; padding-right: 26px;
+  background-image: linear-gradient(45deg, transparent 50%, var(--ink2) 50%), linear-gradient(-45deg, transparent 50%, var(--ink2) 50%);
+  background-position: calc(100% - 13px) 50%, calc(100% - 8px) 50%; background-size: 5px 5px; background-repeat: no-repeat; }
+body.is-offline .state-dot { background: var(--danger); }
+/* 工作模式监视窗：只留标题，读数和长提示收起，避免互相压住 */
+body[data-mode="work"] .avatar-stage .avatar-readout { display: none; }
+body[data-mode="work"] .slot-status { display: none; }
+body[data-mode="work"] .slot-label { bottom: 6%; }
+body[data-mode="work"] .slot-title { font-size: 10px; letter-spacing: .35em; }

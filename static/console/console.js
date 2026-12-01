@@ -14,12 +14,37 @@
       init.headers['Content-Type'] = 'application/json';
       init.body = JSON.stringify(opt.json);
     }
-    const r = await fetch(path, init);
+    let r;
+    try { r = await fetch(path, init); }
+    catch (e) {
+      if (e.name === 'AbortError') throw e;
+      setBackend(false); throw offlineError(path);
+    }
     if (r.status === 401) { location.href = '/login'; throw new Error('未登录'); }
     let data = null;
     try { data = await r.json(); } catch (_) { /* 非 JSON */ }
+    // 404 / 502 / 503 / 504 或返回的不是 JSON：视为"后端没接上"，走降级显示，不弹错误
+    if (r.status === 404 || r.status === 502 || r.status === 503 || r.status === 504 || (r.ok && data === null && opt.method !== 'DELETE')) {
+      setBackend(false); throw offlineError(path, r.status);
+    }
     if (!r.ok) throw new Error((data && (data.error || data.detail)) || ('HTTP ' + r.status));
+    setBackend(true);
     return data;
+  }
+  function offlineError(path, status) {
+    const e = new Error('后端未连接' + (status ? `（${path} → ${status}）` : ''));
+    e.offline = true; return e;
+  }
+  // 后端连接状态：只在状态变化时更新顶栏，不刷屏
+  let backendOnline = null;
+  function setBackend(ok) {
+    if (backendOnline === ok) return;
+    backendOnline = ok;
+    document.body.classList.toggle('is-offline', !ok);
+    const dot = $('#sysDot'); if (dot) dot.className = 'sys-dot ' + (ok ? 'ok' : 'bad');
+    const tag = $('#netTag'); if (tag) tag.textContent = ok ? 'ONLINE' : 'OFFLINE';
+    if (!busy) $('#chatStateText').textContent = ok ? '在线 · 待命' : '后端未连接 · 离线';
+    if (ok) loadHistory();
   }
   let toastTimer;
   function toast(msg, bad) {
@@ -27,7 +52,14 @@
     t.textContent = msg; t.classList.toggle('bad', !!bad); t.classList.add('show');
     clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 2400);
   }
-  const fail = (e) => toast(e.message || String(e), true);
+  let lastOfflineToast = 0;
+  const fail = (e) => {
+    if (e && e.offline) {   // 后端没接上：最多 10 秒提示一次
+      if (Date.now() - lastOfflineToast > 10000) { lastOfflineToast = Date.now(); toast('后端未连接，操作没有发出', true); }
+      return;
+    }
+    toast((e && e.message) || String(e), true);
+  };
 
   // ---------------- 时钟 / 心跳 ----------------
   setInterval(() => { $('#clock').textContent = new Date().toTimeString().slice(0, 8); }, 1000);
@@ -58,33 +90,61 @@
   });
 
   // ---------------- 聊天 ----------------
-  const messages = [];
+  // 示例对话：只在还没有真实记录时显示，带 SAMPLE 标记；拿到真实记录或发出第一条消息时整体移除，不与真实消息混排
+  const NAMES = { user: '主人', bot: '琴葉' };
+  const DEMO = [
+    ['user', '琴葉，控制台的界面我想重新做一遍，原来那套太朴素了。'],
+    ['bot', '收到，主人。想要什么样的方向？我先记下来。'],
+    ['user', '平时聊天的时候要干净一点，纸白底、黑字，只留一种黄色做强调。'],
+    ['bot', '明白。那我把人物放在版面中间，用取景框和刻度包住，对话放在右边这一栏。'],
+    ['user', '切到工作模式就换成黑底橙红，警戒条纹那种，但别变成两套画风。'],
+    ['bot', '好的，形状保持同一套直角和切角，只换颜色和警示线。模型到位之前，我先在占位槽里待命～'],
+  ];
+  const messages = DEMO.map(([role, text], i) => ({ role, text, time: '', demo: true }));
   let busy = false;
+  const hasDemo = () => messages.some((m) => m.demo);
+  function dropDemo() { for (let i = messages.length - 1; i >= 0; i--) if (messages[i].demo) messages.splice(i, 1); }
+  // 真实记录：/api/logs（后端最近 100 条对话）。拿到非空记录就替换示例
+  let historyLoaded = false;
+  async function loadHistory() {
+    if (historyLoaded) return;
+    try {
+      const logs = await api('/api/logs');
+      if (!Array.isArray(logs)) return;
+      historyLoaded = true;
+      if (!logs.length || !hasDemo()) return;
+      dropDemo();
+      logs.slice(-40).forEach((l) => messages.push({ role: l.role === 'user' ? 'user' : 'bot', text: String(l.content == null ? '' : l.content), time: '' }));
+      renderChat();
+    } catch (_) { /* 拿不到就继续显示示例 */ }
+  }
   function nowStr() { return new Date().toTimeString().slice(0, 5); }
   function renderChat() {
     const log = $('#chatLog');
     if (!messages.length) {
       log.innerHTML = '<div class="chat-empty"><b>HELLO</b>在下方输入，开始对话</div>';
     } else {
-      log.innerHTML = messages.map((m, i) =>
-        `<div class="msg ${m.role}${m.pending ? ' pending' : ''}${m.err ? ' err' : ''}">
-           <div class="msg-meta"><span>${m.role === 'user' ? 'YOU' : 'MYBOT'}</span><span>${String(i + 1).padStart(3, '0')}</span><span>${m.time}</span></div>
+      log.innerHTML = (hasDemo() ? '<div class="chat-sample"><span>SAMPLE</span>示例对话 · 接入后端后替换为真实记录</div>' : '') +
+        messages.map((m, i) =>
+        `<div class="msg ${m.role}${m.pending ? ' pending' : ''}${m.err ? ' err' : ''}${m.demo ? ' demo' : ''}">
+           <div class="msg-meta"><span>${NAMES[m.role] || m.role}</span><span>${String(i + 1).padStart(3, '0')}</span>${m.time ? `<span>${esc(m.time)}</span>` : ''}</div>
            <div class="msg-body">${esc(m.text)}</div></div>`).join('');
       log.scrollTop = log.scrollHeight;
     }
     const mini = $('#miniLog');
     mini.innerHTML = messages.slice(-8).map((m) =>
-      `<div class="m ${m.role}"><b>${m.role === 'user' ? 'YOU' : 'BOT'}</b>${esc(m.pending ? '…' : m.text)}</div>`).join('');
+      `<div class="m ${m.role}${m.demo ? ' demo' : ''}"><b>${NAMES[m.role] || m.role}</b>${esc(m.pending ? '…' : m.text)}</div>`).join('');
     mini.scrollTop = mini.scrollHeight;
   }
   function setBusy(b) {
     busy = b; document.body.classList.toggle('is-busy', b);
     $('#sendBtn').disabled = b;
-    $('#chatStateText').textContent = b ? '思考中' : '在线 · 待命';
+    $('#chatStateText').textContent = b ? '思考中' : (backendOnline === false ? '后端未连接 · 离线' : '在线 · 待命');
   }
   async function send(text) {
     text = (text || '').trim();
     if (!text || busy) return;
+    dropDemo();
     messages.push({ role: 'user', text, time: nowStr() });
     const pending = { role: 'bot', text: '', time: nowStr(), pending: true };
     messages.push(pending);
@@ -101,7 +161,7 @@
       Avatar.speak(pending.text);
     } catch (e) {
       pending.pending = false; pending.err = true;
-      pending.text = e.name === 'AbortError' ? '请求超时，请重试' : ('请求失败：' + e.message);
+      pending.text = e.name === 'AbortError' ? '请求超时，请重试' : e.offline ? '后端未连接，消息没有发出去。' : ('请求失败：' + e.message);
       Avatar.setState('idle'); Avatar.react('surprise');
     }
     setBusy(false); renderChat();
@@ -133,24 +193,59 @@
     stopPanelTimer();
     const load = loaders[name];
     if (load) {
-      load().catch(fail);
+      // 首次加载失败才提示；定时刷新失败静默。后端没接上时一律换成占位内容
+      const run = (first) => load().catch((e) => {
+        if (e && e.offline) { const ph = placeholders[name]; ph && ph(); }
+        else if (first) fail(e);
+      });
+      run(true);
       const every = { overview: 5000, live: 5000, game: 3000, logs: 3000 }[name];
       if (every) panelTimer = setInterval(() => {
         if (name === 'logs' && !$('#lgAuto').checked) return;
-        load().catch(() => {});
+        run(false);
       }, every);
     }
   }
   $$('#workNav button').forEach((b) => b.addEventListener('click', () => showPanel(b.dataset.panel)));
 
-  const tile = (k, v, hot) => `<div class="tile${hot ? ' hot' : ''}"><div class="k">${esc(k)}</div><div class="v">${v}</div></div>`;
+  const tile = (k, v, hot, sm) => `<div class="tile${hot ? ' hot' : ''}${sm ? ' sm' : ''}" title="${esc(String(v).replace(/<[^>]+>/g, ''))}"><div class="k">${esc(k)}</div><div class="v">${v}</div></div>`;
   const fmtUptime = (s) => { s = s | 0; const h = (s / 3600) | 0, m = ((s % 3600) / 60) | 0; return h ? `${h}<small>h</small>${m}<small>m</small>` : `${m}<small>m</small>${s % 60}<small>s</small>`; };
   const fmtSize = (n) => n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : (n / 1024).toFixed(0) + ' KB';
+
+  const DASH = '<span class="dash">—</span>';
+  const offNote = (what) => `<div class="empty-state"><div><span>STATUS</span><b>OFFLINE</b></div><div><span>SOURCE</span><b>${esc(what)}</b></div><p>后端未连接，暂时显示占位内容</p></div>`;
+  const last7 = () => { const a = []; for (let i = 6; i >= 0; i--) { const dt = new Date(); dt.setDate(dt.getDate() - i);
+    a.push({ k: `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`, today: i === 0 }); } return a; };
+  // 后端不可用时各面板的降级显示：保留版面结构，值用 — 占位
+  const placeholders = {
+    overview(reason) {
+      $('#ovTiles').innerHTML = tile('运行', reason ? 'NOT READY' : 'OFFLINE', true) + tile('运行时长', DASH) + tile('TOKEN', DASH) + tile('消息', DASH) + tile('PYTHON', DASH);
+      $('#ovAdapters').innerHTML = '<span class="chip"><i></i>未连接</span>';
+      $('#ovPlugins').innerHTML = '<span class="chip"><i></i>未连接</span>';
+      $('#ovPerf').innerHTML = ['CPU', '内存', '磁盘', '进程'].map((k) => `<div class="meter off"><span>${k}</span><div class="bar"><i style="width:0"></i></div><span class="num">—</span></div>`).join('');
+    },
+    stats() {
+      $('#stTiles').innerHTML = tile('总消息', DASH, true) + tile('工具调用', DASH) + tile('活跃天数', DASH) + tile('启动于', DASH);
+      $('#stBars').innerHTML = last7().map((x) => `<div class="col off${x.today ? ' today' : ''}"><b></b><i style="height:0"></i><span>${x.k.slice(5)}</span></div>`).join('');
+    },
+    config() { cfgData = null; $('#cfgTree').innerHTML = offNote('/api/config'); },
+    plugins() { $('#plList').innerHTML = offNote('/api/plugins'); },
+    knowledge() { $('#kbList').innerHTML = offNote('/api/knowledge'); },
+    live() {
+      $('#lvTiles').innerHTML = tile('状态', 'OFFLINE', true) + tile('观众', DASH) + tile('点赞', DASH);
+      $('#lvHistory').innerHTML = '<div class="empty">后端未连接</div>';
+    },
+    game() {
+      $('#mcTiles').innerHTML = tile('连接', 'OFFLINE', true) + tile('坐标', DASH) + tile('血量', DASH) + tile('饥饿', DASH) + tile('模式', DASH) + tile('周围玩家', DASH);
+      $('#mcPacks').innerHTML = '<div class="flat-item"><span class="muted">后端未连接，整合包列表不可用</span></div>';
+    },
+    logs() { $('#lgList').innerHTML = '<div class="empty">暂无日志 · 后端未连接</div>'; },
+  };
 
   const loaders = {
     async overview() {
       const [d, p] = await Promise.all([api('/api/status'), api('/api/performance').catch(() => null)]);
-      if (d.error) { $('#ovTiles').innerHTML = tile('状态', esc(d.error)); return; }
+      if (!d || d.error) { placeholders.overview((d && d.error) || ''); return; }
       const s = d.system || {}, t = d.tokens || {};
       $('#ovTiles').innerHTML =
         tile('运行', s.running ? 'ONLINE' : 'OFFLINE', true) + tile('运行时长', fmtUptime(s.uptime_seconds)) +
@@ -167,13 +262,8 @@
       const d = await api('/api/stats');
       const daily = d.daily_messages || {};
       $('#stTiles').innerHTML = tile('总消息', d.total_messages || 0, true) + tile('工具调用', d.tool_calls || 0) +
-        tile('活跃天数', Object.keys(daily).length) + tile('启动于', esc((d.start_time || '').replace('T', ' ').slice(5, 16)));
-      const days = [];
-      for (let i = 6; i >= 0; i--) {
-        const dt = new Date(); dt.setDate(dt.getDate() - i);
-        const k = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
-        days.push({ k, n: daily[k] || 0, today: i === 0 });
-      }
+        tile('活跃天数', Object.keys(daily).length) + tile('启动于', esc((d.start_time || '').replace('T', ' ').slice(5, 16)), false, true);
+      const days = last7().map((x) => Object.assign(x, { n: daily[x.k] || 0 }));
       const max = Math.max(1, ...days.map((x) => x.n));
       $('#stBars').innerHTML = days.map((x) => `<div class="col${x.today ? ' today' : ''}"><b>${x.n || ''}</b><i style="height:${x.n / max * 85}%"></i><span>${x.k.slice(5)}</span></div>`).join('');
     },
@@ -213,7 +303,7 @@
     },
     async game() {
       const [s, c, packs] = await Promise.all([
-        api('/api/minecraft/status').catch((e) => ({ error: e.message })),
+        api('/api/minecraft/status').catch((e) => { if (e.offline) throw e; return { error: e.message }; }),
         gameLoaded ? null : api('/api/minecraft/config'),
         api('/api/minecraft/packs').catch(() => []),
       ]);
@@ -222,9 +312,9 @@
       } else {
         const pos = s.position || [0, 0, 0];
         $('#mcTiles').innerHTML = tile('连接', s.connected ? 'ONLINE' : 'OFFLINE', s.connected) +
-          tile('坐标', pos.map((v) => Number(v).toFixed(0)).join(' / ')) + tile('血量', `${s.health ?? '-'}<small>/20</small>`) +
+          tile('坐标', pos.map((v) => Number(v).toFixed(0)).join(' · '), false, true) + tile('血量', `${s.health ?? '-'}<small>/20</small>`) +
           tile('饥饿', `${s.food ?? '-'}<small>/20</small>`) + tile('模式', esc(s.game_mode || '-')) +
-          tile('周围玩家', esc((s.nearby_players || []).map((p) => p.name).join(', ') || '无'));
+          tile('周围玩家', esc((s.nearby_players || []).map((p) => p.name).join(', ') || '无'), false, true);
       }
       if (c) {
         gameLoaded = true;
@@ -369,9 +459,7 @@
 
   // ---------------- 后端心跳 ----------------
   async function heartbeat() {
-    const dot = $('#sysDot');
-    try { const d = await api('/api/status'); dot.className = 'sys-dot ' + (d && !d.error ? 'ok' : 'bad'); }
-    catch (_) { dot.className = 'sys-dot bad'; }
+    try { await api('/api/status'); } catch (_) { /* 状态由 setBackend 统一更新 */ }
   }
   heartbeat(); setInterval(heartbeat, 10000);
 
