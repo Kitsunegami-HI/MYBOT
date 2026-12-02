@@ -24,15 +24,20 @@
 # 1. 安装 Python 依赖
 pip install -r requirements.txt
 
-# 2. 复制配置模板
+# 2. 可选：提前复制配置模板（首次启动也会自动创建，不覆盖已有配置）
 cp config/agents.yaml.example config/agents.yaml
 
 # 3. 配置 LLM API Key
-# 编辑 config/.env 文件，填入你的 API Key
+# 创建 config/.env 文件，写入 MYBOT_LLM_API_KEY=你的密钥
 
 # 4. 启动
 python main.py
 ```
+
+模板默认只启用本机控制台和 Web 管理界面。QQ、B站、Minecraft、语音和虚拟形象按需配置后启用。
+无需 API Key 也可以打开控制台；AI 对话需要配置有效密钥。
+
+离线回归测试：`python -m unittest discover -s tests -v`（无需平台服务或 LLM API Key）。
 
 ## 🏗️ 架构说明
 
@@ -109,6 +114,11 @@ vmc:
   enabled: true
   ip: "127.0.0.1"
   port: 39539  # Warudo 端口
+
+avatar:
+  enabled: true  # 启用新版情绪/手势系统，首条回复时初始化
+  vmc_ip: "127.0.0.1"
+  vmc_port: 39539
 ```
 
 ## 🎮 使用场景
@@ -253,3 +263,4 @@ MIT License
 ---
 
 **提示**：首次启动时，框架会自动生成必要目录和配置文件。
+
