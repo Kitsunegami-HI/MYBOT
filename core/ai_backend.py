@@ -147,3 +147,19 @@ class AIBackend:
     def clear_history(self):
         self.conversation_history.clear()
         self._save_memory()
+
+    async def complete(self, messages: list, tools: list = None) -> dict:
+        """工作模式使用独立的协议上下文，不写入普通聊天历史。"""
+        if not self.client or not self.model:
+            raise ValueError("工作模式需要有效的模型配置")
+        kwargs = {"model": self.model, "messages": messages}
+        if tools:
+            kwargs.update(tools=tools, tool_choice="auto")
+        response = await self.client.chat.completions.create(**kwargs)
+        message = response.choices[0].message
+        tokens = response.usage.total_tokens if response.usage else 0
+        self.total_tokens += tokens
+        return {"content": message.content or "", "tokens": tokens,
+                "tool_calls": [{"id": c.id, "type": "function", "function": {
+                    "name": c.function.name, "arguments": c.function.arguments}}
+                    for c in (message.tool_calls or [])]}

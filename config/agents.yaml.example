@@ -94,3 +94,9 @@ vrm:
 
 tools:
   weather_api_key: ""
+
+# 仅工作模式入口使用 harness；普通聊天仍使用现有流程。
+work_mode:
+  enabled: true
+  max_rounds: 8
+  max_seconds: 180

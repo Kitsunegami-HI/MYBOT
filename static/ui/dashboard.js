@@ -3,6 +3,7 @@
 var currentTab = 'dashboard', providers = {}, allModels = {}, toastTimer, chatBusy = false;
 var activeModelPath = '', modelTimeout, modelRotating = false;
 const pages = {
+    work:['工作模式','AGENT WORKSPACE'],
     dashboard:['控制中心 / 总览','SYSTEM OVERVIEW'], chat:['对话终端','COMMUNICATION'],
     stats:['数据统计','TELEMETRY'],config:['系统配置','CONFIGURATION'],plugins:['插件管理','EXTENSIONS'],
     knowledge:['知识库','KNOWLEDGE BASE'],live:['直播管理','BROADCAST'],game:['Minecraft','GAME OPERATIONS'],logs:['事件日志','EVENT LOG']
@@ -42,6 +43,7 @@ function switchTab(tab,button){
     if(tab==='live'){poll(loadBiliConfig);poll(updateLiveStatus2);}
     if(tab==='game'){poll(loadMinecraftConfig);poll(loadPackList);poll(updateMcStatus);poll(updateMcBridgeStatus);}
     if(tab==='chat')document.getElementById('chatInput').focus({preventScroll:true});
+    if(tab==='work')poll(refreshWork);
 }
 function filterConfig(query){
     const value=query.toLocaleLowerCase().trim();let count=0;

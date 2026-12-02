@@ -12,6 +12,9 @@ from datetime import datetime
 from pathlib import Path
 from fastapi import FastAPI, Request, File, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+from typing import Literal
 from fastapi.staticfiles import StaticFiles
 from core.bot import Bot
 
@@ -34,6 +37,93 @@ app.add_middleware(AuthMiddleware)
 CONFIG_PATH = Path("config/agents.yaml")
 log_messages = []
 bot: Bot = None
+_work_manager = None
+
+
+def get_work_manager():
+    global _work_manager
+    if _work_manager is None:
+        from core.workflow import WorkManager
+        settings = (load_config() or {}).get("work_mode", {})
+        _work_manager = WorkManager(max_rounds=settings.get("max_rounds", 8),
+                                    max_seconds=settings.get("max_seconds", 180))
+    return _work_manager
+
+
+def get_work_backend(reload=False):
+    from plugins.agent_plugin import agent
+    if reload:
+        agent.reload()
+    return agent.main_ai
+
+
+class WorkRequest(BaseModel):
+    mode: Literal["work"]
+    goal: str = Field(min_length=1, max_length=6000)
+
+
+@app.get("/api/work/tasks")
+async def list_work_tasks():
+    backend = get_work_backend()
+    enabled = (load_config() or {}).get("work_mode", {}).get("enabled", True)
+    return {"tasks": get_work_manager().listing(), "enabled": bool(enabled),
+            "configured": bool(backend and backend.client and backend.model), "mode": "work"}
+
+
+@app.post("/api/work/tasks", status_code=202)
+async def start_work_task(data: WorkRequest):
+    if not (load_config() or {}).get("work_mode", {}).get("enabled", True):
+        return JSONResponse(status_code=403, content={"error": "工作模式已在配置中关闭"})
+    backend = get_work_backend(reload=True)
+    if not backend or not backend.client or not backend.model:
+        return JSONResponse(status_code=503, content={"error": "请先配置大模型和 API Key，并重新加载配置"})
+    try:
+        return get_work_manager().start(data.goal, backend, data.mode)
+    except ValueError as error:
+        return JSONResponse(status_code=400, content={"error": str(error)})
+    except RuntimeError as error:
+        return JSONResponse(status_code=429, content={"error": str(error)})
+
+
+@app.get("/api/work/tasks/{task_id}")
+async def get_work_task(task_id: str):
+    task = get_work_manager().get(task_id)
+    return task if task else JSONResponse(status_code=404, content={"error": "未找到任务"})
+
+
+@app.post("/api/work/tasks/{task_id}/cancel")
+async def cancel_work_task(task_id: str):
+    try:
+        return await get_work_manager().cancel(task_id)
+    except KeyError:
+        return JSONResponse(status_code=404, content={"error": "未找到任务"})
+
+
+@app.get("/api/work/tasks/{task_id}/artifacts/{filename:path}")
+async def download_work_artifact(task_id: str, filename: str):
+    import hashlib
+    from core.workflow import Workspace
+    manager = get_work_manager()
+    task = manager.get(task_id)
+    if not task or filename not in {a["path"] for a in task["artifacts"]}:
+        return JSONResponse(status_code=404, content={"error": "未找到任务产物"})
+    try:
+        file = Workspace(manager.root / task_id / "files").path(filename)
+        if not file.is_file():
+            raise ValueError("文件不存在")
+        artifact = next(a for a in task["artifacts"] if a["path"] == filename)
+        if file.stat().st_size > 200000 or hashlib.sha256(file.read_bytes()).hexdigest() != artifact["sha256"]:
+            return JSONResponse(status_code=409, content={"error": "产物已变化，请重新检查后下载"})
+        return FileResponse(file, filename=file.name, media_type="application/octet-stream",
+                            headers={"Cache-Control": "no-store"})
+    except ValueError:
+        return JSONResponse(status_code=400, content={"error": "无效的产物路径"})
+
+
+@app.on_event("shutdown")
+async def stop_work_tasks():
+    if _work_manager is not None:
+        await _work_manager.shutdown()
 
 os.makedirs("static", exist_ok=True)
 app.mount("/static", StaticFiles(directory="static"), name="static")
