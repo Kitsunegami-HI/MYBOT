@@ -36,8 +36,8 @@
 </section>
 <!-- 聊天 -->
 <section aria-label="工作模式" class="tab-content" id="tab-work">
-<div class="work-mode-banner"><div><strong>WORK MODE / 工作模式</strong><p>独立任务上下文 · 计划与工具执行 · 结果复核</p></div><button class="btn ghost sm" onclick="switchTab('chat')">切换普通聊天</button></div>
-<div class="work-config-notice" hidden="" id="workConfigNotice"><span id="workConfigMessage"></span><button class="text-button" onclick="switchTab('config')">配置 AI 模型</button></div>
+<div class="work-mode-banner"><div><strong>WORK MODE / 子 AI 工作模式</strong><p>主 AI 聊天 · 子 AI 执行任务 · 独立工作上下文</p><p id="workWorkerModel">子 AI 工作模型：正在读取</p></div><button class="btn ghost sm" onclick="switchTab('chat')">切换主 AI 聊天</button></div>
+<div class="work-config-notice" hidden="" id="workConfigNotice"><span id="workConfigMessage"></span><button class="text-button" onclick="openWorkModelConfig()">配置子 AI</button></div>
 <div class="work-layout"><aside aria-label="工作任务历史" class="panel work-history"><div class="work-history-head"><h2>任务记录</h2><button class="text-button" onclick="newWorkTask()">新任务</button></div><div class="work-task-list" id="workTaskList"><p class="work-muted">正在读取任务…</p></div></aside>
 <div class="work-main"><section class="panel work-task-panel"><div class="work-empty" id="workEmpty"><svg aria-hidden="true" class="i"><use href="#i-work"></use></svg><h2>把目标交给工作模式</h2><p class="work-muted">先拆解步骤，再调用工具，最后核对结果。可检索信息、计算，并在任务目录里生成与检查文件。</p><button class="work-example" onclick="document.getElementById('workGoal').value='生成一份三天学习计划，保存为 plan.md 并检查文件';document.getElementById('workGoal').focus()">试试：生成一份学习计划并保存为文件</button></div>
 <div hidden="" id="workTaskContent"><div class="work-task-heading"><div><h2 id="workTaskTitle"></h2><span class="work-status" id="workTaskStatus"></span></div><button class="btn ghost sm" id="workCancel" onclick="cancelWork()">取消任务</button></div><div aria-label="任务阶段" class="work-phases"><span class="work-phase">规划</span><span class="work-phase">执行</span><span class="work-phase">复核</span><span class="work-phase">汇报</span></div><ol class="work-plan" id="workPlan"></ol><div aria-label="任务执行记录" class="work-events" id="workEvents"></div><p class="work-run-meta" id="workRunMeta"></p><section class="work-result" hidden="" id="workResult"><h3>任务结果</h3><div class="work-result-text" id="workResultText"></div></section><div class="work-verification" hidden="" id="workVerification"><p id="workVerificationText"></p><small id="workVerificationMethod"></small></div><div aria-label="任务产物下载" class="work-artifacts" id="workArtifacts"></div></div></section>
@@ -61,12 +61,12 @@
 <div id="customApiBase" style="display:none;"><label for="llm_custom_api_base">API Base URL</label><input id="llm_custom_api_base" placeholder="https://api.deepseek.com/v1" type="text"/></div>
 <label for="llm_api_key">API Key</label><input id="llm_api_key" placeholder="sk-..." type="password"/>
 <div class="form-columns" style="display:flex;gap:14px;">
-<div style="flex:1"><label for="llm_main_model">主模型</label><input id="llm_main_model" list="mainModelList"/><datalist id="mainModelList"></datalist></div>
-<div style="flex:1"><label for="llm_sub_model">子模型</label><input id="llm_sub_model" list="subModelList"/><datalist id="subModelList"></datalist></div>
+<div style="flex:1"><label for="llm_main_model">主模型（聊天）</label><input id="llm_main_model" list="mainModelList"/><datalist id="mainModelList"></datalist></div>
+<div style="flex:1"><label for="llm_sub_model">子模型（工作）</label><input id="llm_sub_model" list="subModelList"/><datalist id="subModelList"></datalist></div>
 </div>
 <div class="form-columns" style="display:flex;gap:14px;">
-<div style="flex:1"><label for="main_persona">主AI人设</label><textarea id="main_persona" rows="3"></textarea></div>
-<div style="flex:1"><label for="sub_persona">子AI人设</label><textarea id="sub_persona" rows="3"></textarea></div>
+<div style="flex:1"><label for="main_persona">主 AI 人设（聊天）</label><textarea id="main_persona" rows="3"></textarea></div>
+<div style="flex:1"><label for="sub_persona">子 AI 人设（工作）</label><textarea id="sub_persona" rows="3"></textarea></div>
 </div>
 </div></details>
 <details class="card config-section">

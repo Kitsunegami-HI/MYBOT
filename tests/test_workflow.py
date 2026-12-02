@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from core.workflow import WorkManager, Workspace, schema
 
@@ -182,6 +182,7 @@ class WorkAPITests(unittest.IsolatedAsyncioTestCase):
             from core import web_server
         from core.auth import get_admin_token
         self.web = web_server
+        self.real_get_work_backend = self.web.get_work_backend
         self.directory = TemporaryDirectory()
         self.manager = WorkManager(self.directory.name)
         self.backend = Backend([PLAN, answer(calls=[call("workspace_write", {"path": "result.txt", "content": "done"})]), answer("done"), REVIEW])
@@ -236,6 +237,40 @@ class WorkAPITests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.json()["reply"], "普通聊天回复")
                 harness.assert_not_called()
 
+    async def test_work_mode_uses_sub_ai_for_all_phases(self):
+        main = Backend([])
+        main.model = "chat-model"
+        sub = Backend([PLAN, answer(calls=[call("workspace_write", {"path": "result.txt", "content": "sub worker"})]),
+                       answer("子 AI 完成任务"), REVIEW])
+        sub.model = "sub-work-model"
+        agent = SimpleNamespace(main_ai=main, sub_ai=sub, reload=Mock())
+        with patch.dict(sys.modules, {"plugins.agent_plugin": SimpleNamespace(agent=agent)}):
+            with patch.object(self.web, "get_work_backend", self.real_get_work_backend):
+                listing = (await self.client.get("/api/work/tasks")).json()
+                self.assertEqual(listing["executor"], {"role": "sub_ai", "model": "sub-work-model"})
+                response = await self.client.post("/api/work/tasks", json={"mode": "work", "goal": "执行任务"})
+                self.assertEqual(response.status_code, 202)
+                task = self.manager.get(response.json()["id"])
+                await self.manager.running[task["id"]]
+        self.assertEqual(task["status"], "completed")
+        self.assertEqual(task["executor"], {"role": "sub_ai", "model": "sub-work-model"})
+        self.assertEqual(len(sub.messages), 4)
+        self.assertEqual(main.messages, [])
+        agent.reload.assert_called_once_with()
+
+    async def test_missing_sub_ai_never_falls_back_to_configured_main_ai(self):
+        main = Backend([])
+        agent = SimpleNamespace(main_ai=main, sub_ai=None, reload=Mock())
+        with patch.dict(sys.modules, {"plugins.agent_plugin": SimpleNamespace(agent=agent)}):
+            with patch.object(self.web, "get_work_backend", self.real_get_work_backend):
+                listing = (await self.client.get("/api/work/tasks")).json()
+                self.assertFalse(listing["configured"])
+                response = await self.client.post("/api/work/tasks", json={"mode": "work", "goal": "执行任务"})
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("子 AI", response.json()["error"])
+        self.assertEqual(main.messages, [])
+        self.assertEqual(self.manager.listing(), [])
+
 
 class BackendContextTests(unittest.IsolatedAsyncioTestCase):
     async def test_complete_preserves_tool_messages_without_chat_history(self):
@@ -248,6 +283,25 @@ class BackendContextTests(unittest.IsolatedAsyncioTestCase):
         await backend.complete(messages)
         self.assertEqual(backend.conversation_history, [])
         self.assertEqual(backend.client.chat.completions.create.call_args.kwargs["messages"], messages)
+
+    async def test_work_backend_uses_its_own_persona_without_mutating_context(self):
+        from core.ai_backend import AIBackend
+        backend = AIBackend(model="sub-work-model", system_prompt="你是负责工作的子 AI 管家")
+        create = AsyncMock(return_value=SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content="done", tool_calls=[]))],
+            usage=SimpleNamespace(total_tokens=3)))
+        backend.client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+        messages = [{"role": "system", "content": "遵守工作协议"}, {"role": "user", "content": "task"}]
+        original = copy.deepcopy(messages)
+        await backend.complete(messages)
+        await backend.complete(messages)
+        sent = create.call_args.kwargs
+        self.assertEqual(sent["model"], "sub-work-model")
+        self.assertIn("负责工作的子 AI 管家", sent["messages"][0]["content"])
+        self.assertIn("遵守工作协议", sent["messages"][0]["content"])
+        self.assertEqual(sent["messages"][0]["content"].count("负责工作的子 AI 管家"), 1)
+        self.assertEqual(messages, original)
+        self.assertEqual(backend.conversation_history, [])
 
 
 if __name__ == "__main__":

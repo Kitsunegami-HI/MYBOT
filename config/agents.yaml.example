@@ -2,8 +2,8 @@
 # 在 config/.env 中填写 MYBOT_LLM_API_KEY，然后重启或在控制台重新加载配置。
 llm_provider: "deepseek"
 llm_api_key: ""
-llm_main_model: "deepseek-chat"
-llm_sub_model: "deepseek-chat"
+llm_main_model: "deepseek-chat"  # 主 AI：聊天与对话表达
+llm_sub_model: "deepseek-chat"   # 子 AI：工作模式规划、执行与复核
 llm_custom_api_base: ""
 
 main_persona: |-

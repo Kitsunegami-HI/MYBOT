@@ -1,6 +1,8 @@
 # 工作模式与 agent harness
 
-普通聊天继续走 `/api/chat` 和原来的 AgentManager。点击侧栏「工作模式」后，在该页面提交目标，才会创建 harness 任务。它使用已有的大模型提供商、API Key 与主模型配置；没有接入 Codex 服务，也不需要额外的 Codex 密钥。
+主 AI 负责普通聊天，继续走 `/api/chat` 和原来的 AgentManager。点击侧栏「工作模式」后，在该页面提交目标，才会创建 harness 任务，由子 AI 完成规划、工具执行与复核。
+
+工作模式使用已有的提供商与 API Key，以及 `llm_sub_model` 和 `sub_persona`；普通聊天使用 `llm_main_model` 和 `main_persona`。即使两个模型名称相同，也分别使用主/子 AI 后端与独立上下文。子模型缺失时禁用任务提交，不回退到主 AI。页面显示当前子模型，任务记录也保存提交时的执行者与模型，后续改配置不会改写旧任务记录。没有接入 Codex 服务，也不需要额外的 Codex 密钥。
 
 ## 任务生命周期
 

@@ -13,7 +13,8 @@ async function refreshWork(){
         const response=await apiFetch('/api/work/tasks'),data=await response.json();
         workConfigured=data.enabled&&data.configured;
         const notice=document.getElementById('workConfigNotice');notice.hidden=workConfigured;
-        document.getElementById('workConfigMessage').textContent=data.enabled?'请先配置模型与 API Key，并重新加载配置。':'工作模式已在配置文件中关闭。';
+        document.getElementById('workConfigMessage').textContent=data.enabled?'请先配置子 AI 的工作模型与 API Key，并重新加载配置。':'工作模式已在配置文件中关闭。';
+        document.getElementById('workWorkerModel').textContent='子 AI 工作模型：'+(data.executor?.model||'未配置');
         document.getElementById('workSubmit').disabled=!workConfigured||workBusy;
         const list=document.getElementById('workTaskList'),focused=document.activeElement?.dataset.workTask;
         list.replaceChildren();
@@ -60,7 +61,8 @@ function renderWorkTask(task){
         events.append(row);
     }
     if(nearBottom)events.scrollTop=events.scrollHeight;
-    document.getElementById('workRunMeta').textContent=`${task.rounds} 轮执行 / ${task.tool_calls} 次工具调用 / ${task.tokens} tokens`;
+    const executor=task.executor?.role==='sub_ai'?'子 AI · '+task.executor.model:task.executor?.model||'历史任务未记录执行模型';
+    document.getElementById('workRunMeta').textContent=`${executor} / ${task.rounds} 轮执行 / ${task.tool_calls} 次工具调用 / ${task.tokens} tokens`;
     const result=document.getElementById('workResult');result.hidden=!task.result&&!task.error;
     document.getElementById('workResultText').textContent=task.result||task.error;
     const verification=document.getElementById('workVerification');verification.hidden=!task.verification;
@@ -94,5 +96,10 @@ async function cancelWork(){
 function newWorkTask(){
     workDraft=true;workSelected=null;document.getElementById('workTaskContent').hidden=true;document.getElementById('workEmpty').hidden=false;
     document.getElementById('workGoal').focus();
+}
+function openWorkModelConfig(){
+    switchTab('config');document.getElementById('configSearch').value='';filterConfig('');
+    const input=document.getElementById('llm_sub_model'),section=input.closest('details');
+    if(section)section.open=true;input.scrollIntoView({block:'center'});input.focus({preventScroll:true});
 }
 setInterval(()=>{if(currentTab==='work'&&!document.hidden)poll(refreshWork);},1500);

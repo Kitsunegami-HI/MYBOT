@@ -165,7 +165,7 @@ class WorkManager:
         return [{k: task[k] for k in ("id", "goal", "status", "phase", "created_at", "updated_at")}
                 for task in sorted(self.tasks.values(), key=lambda t: t["created_at"], reverse=True)[:50]]
 
-    def start(self, goal, backend, mode, tool_factory=task_tools):
+    def start(self, goal, backend, mode, tool_factory=task_tools, executor=None):
         if mode != "work":
             raise ValueError("任务 harness 只能在工作模式中启动")
         if not isinstance(goal, str) or not goal.strip() or len(goal) > 6000:
@@ -175,7 +175,8 @@ class WorkManager:
         now = time.time()
         task = dict(id=uuid.uuid4().hex, goal=goal.strip(), mode="work", status="queued", phase="planning",
                     plan=[], events=[], result="", verification=None, artifacts=[], error="",
-                    created_at=now, updated_at=now, rounds=0, tool_calls=0, tokens=0)
+                    created_at=now, updated_at=now, rounds=0, tool_calls=0, tokens=0,
+                    executor=dict(executor or {"role": "worker", "model": backend.model}))
         self.tasks[task["id"]] = task
         for old_id in list(self.tasks):
             if len(self.tasks) <= 50:

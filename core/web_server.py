@@ -54,7 +54,7 @@ def get_work_backend(reload=False):
     from plugins.agent_plugin import agent
     if reload:
         agent.reload()
-    return agent.main_ai
+    return agent.sub_ai
 
 
 class WorkRequest(BaseModel):
@@ -67,7 +67,8 @@ async def list_work_tasks():
     backend = get_work_backend()
     enabled = (load_config() or {}).get("work_mode", {}).get("enabled", True)
     return {"tasks": get_work_manager().listing(), "enabled": bool(enabled),
-            "configured": bool(backend and backend.client and backend.model), "mode": "work"}
+            "configured": bool(backend and backend.client and backend.model), "mode": "work",
+            "executor": {"role": "sub_ai", "model": backend.model if backend else ""}}
 
 
 @app.post("/api/work/tasks", status_code=202)
@@ -76,9 +77,10 @@ async def start_work_task(data: WorkRequest):
         return JSONResponse(status_code=403, content={"error": "工作模式已在配置中关闭"})
     backend = get_work_backend(reload=True)
     if not backend or not backend.client or not backend.model:
-        return JSONResponse(status_code=503, content={"error": "请先配置大模型和 API Key，并重新加载配置"})
+        return JSONResponse(status_code=503, content={"error": "请先配置子 AI 的工作模型（llm_sub_model）和 API Key，并重新加载配置"})
     try:
-        return get_work_manager().start(data.goal, backend, data.mode)
+        return get_work_manager().start(data.goal, backend, data.mode,
+                                        executor={"role": "sub_ai", "model": backend.model})
     except ValueError as error:
         return JSONResponse(status_code=400, content={"error": str(error)})
     except RuntimeError as error:
