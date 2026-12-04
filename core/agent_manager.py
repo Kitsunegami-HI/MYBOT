@@ -26,7 +26,8 @@ from .content_filter import ContentFilter
 from .stt_engine import STTEngine
 from .debug import setup_debug
 from .web_server import log_messages
-from .vmc_client import VMCClient
+from .vmc_client import VMCClient, EXPRESSIONS as VMC_EXPRESSIONS, GESTURES as VMC_GESTURES
+from .audio_lipsync import LipSyncSettings, analyze_pygame_sound, VISEME_KEYS
 from .avatar import VirtualAvatar, AvatarConfig
 import core.web_server as ws
 
@@ -140,11 +141,12 @@ class AgentManager:
         try:
             with open(self.config_path, "r", encoding="utf-8") as f:
                 config = yaml.safe_load(f)
-            vmc_config = config.get("vmc", {})
+            self._load_lipsync_config(config)
+            vmc_config = config.get("vmc", {}) or {}
             if vmc_config.get("enabled", True):
                 ip = vmc_config.get("ip", "127.0.0.1")
                 port = vmc_config.get("port", 39539)
-                self.vmc = VMCClient(ip=ip, port=port)
+                self.vmc = VMCClient.from_config(vmc_config)
                 logger.info(f"✅ VMC 客户端已初始化（Warudo）: {ip}:{port}")
             else:
                 self.vmc = None
@@ -152,6 +154,33 @@ class AgentManager:
         except Exception as e:
             logger.error(f"❌ VMC 初始化失败: {e}")
             self.vmc = None
+
+    def _load_lipsync_config(self, config: dict):
+        """口型参数：lipsync 段（见 docs/VRM_MOTION_LIPSYNC.md）"""
+        lcfg = (config or {}).get("lipsync", {}) or {}
+        self.lipsync_settings = LipSyncSettings.from_config(lcfg)
+        # 声卡输出延迟（秒）：play() 之后要过这么久声音才真正出来，口型要相应延后
+        try:
+            self.lipsync_audio_latency = float(lcfg.get("audio_latency", 0.06))
+        except (TypeError, ValueError):
+            self.lipsync_audio_latency = 0.06
+        self.lipsync_web_push = bool(lcfg.get("push_to_web", True))
+
+    def _push_avatar(self, data: dict):
+        """把表情/口型/动作事件推给浏览器 VRM 页面（/vrm、/vrm-viewer）"""
+        try:
+            if data.get("type") == "expression":
+                ws.avatar_state["expression"] = data.get("name", "neutral")
+            elif data.get("type") == "animation":
+                ws.avatar_state["animation"] = data.get("name", "idle")
+            if not ws.vmc_manager.active_connections:
+                return
+            loop = asyncio.get_running_loop()
+            loop.create_task(ws.vmc_manager.broadcast(data))
+        except RuntimeError:
+            pass
+        except Exception as e:
+            logger.debug(f"[Avatar] 推送失败: {e}")
 
     def _load_avatar_config(self):
         """加载虚拟形象配置"""
@@ -441,7 +470,8 @@ class AgentManager:
         print(f"🔍 [DEBUG] _vmc_set_expression 被调用: {expression}")  # 调试
         
         if self.vmc is None:
-            print("❌ [DEBUG] self.vmc 为 None，请检查 vmc.enabled 配置")
+            # 没有 Warudo 时仍然驱动网页里的 VRM
+            self._push_avatar({"type": "expression", "name": str(expression).strip().lower(), "weight": 1.0})
             return
 
         self._blink_paused = True
@@ -459,8 +489,10 @@ class AgentManager:
             "fun": "relaxed",
             "relaxed": "relaxed"
         }
-        expr = emotion_map.get(expression, "neutral")
+        key = str(expression).strip().lower()
+        expr = emotion_map.get(key, key if key in VMC_EXPRESSIONS else "neutral")
         self.vmc.set_expression(expr, 1.0)
+        self._push_avatar({"type": "expression", "name": expr, "weight": 1.0})
         print(f"✅ [DEBUG] 已发送 VMC 表情: {expr}")
 
         async def resume_blink():
@@ -497,8 +529,11 @@ class AgentManager:
         anim_pattern = r'{{anim:([^}]+)}}'
         anim_matches = re.findall(anim_pattern, text)
         for anim in anim_matches:
-            print(f"🎬 [DEBUG] 解析到动画指令: {anim}")
-            # 这里可以调用未来的 VMC 骨骼动画实现
+            name = anim.strip()
+            # 网页 VRM：播放对应的 .vrma 动作；Warudo：若是内置手势名则发手臂姿态（需 vmc.send_bones）
+            self._push_avatar({"type": "animation", "name": name})
+            if self.vmc is not None and name in VMC_GESTURES:
+                self.vmc.set_gesture(name)
         text = re.sub(anim_pattern, '', text)
         
         print(f"✅ [DEBUG] 解析后文本: {text[:50]}...")
@@ -540,9 +575,16 @@ class AgentManager:
         self._start_tts_worker()
 
     async def _play_tts_with_energy(self, text: str) -> bool:
+        """
+        播放 TTS 并同步口型。
+        旧版在播放期间每 0.1 秒发一个随机张嘴值，和声音无关；而且 VMCClient 的
+        口型只在 _talking=True 时才发送，这个标志从来没人设置，所以 Warudo 的嘴其实一直不动。
+        现在：先对音频做能量 + 元音分析得到口型轨道，再按播放时钟逐帧取值发送。
+        """
         if not self.tts or not self.tts.enabled:
             return False
 
+        audio_file = None
         try:
             audio_file = await self.tts.synthesize(text)
             if not audio_file or not os.path.exists(audio_file):
@@ -550,29 +592,56 @@ class AgentManager:
                 return False
 
             if not pygame.mixer.get_init():
-                pygame.mixer.init()
+                # 小缓冲区降低输出延迟，口型更容易对齐
+                pygame.mixer.init(frequency=44100, size=-16, channels=2, buffer=1024)
 
             sound = pygame.mixer.Sound(audio_file)
-            sound.play()
-            logger.info("[TTS] 音频播放中...")
+            settings = getattr(self, "lipsync_settings", None) or LipSyncSettings()
+            track = await asyncio.to_thread(analyze_pygame_sound, sound, settings)
+            if track is None:
+                logger.warning("[LipSync] 无法分析音频，使用简易能量口型")
+            duration = sound.get_length()
+            latency = getattr(self, "lipsync_audio_latency", 0.06)
+            push_web = getattr(self, "lipsync_web_push", True)
 
-            while pygame.mixer.get_busy():
-                # 说话期间驱动口型，让 Warudo 皮套嘴部跟随语音
+            channel = sound.play()
+            t0 = time.perf_counter()
+            self._push_avatar({"type": "speaking", "value": True})
+            last_web = 0.0
+            frame_dt = 1.0 / 60.0
+            while True:
+                t = time.perf_counter() - t0 - latency
+                busy = channel.get_busy() if channel is not None else pygame.mixer.get_busy()
+                if not busy and t > duration:
+                    break
+                if track is not None:
+                    weights = track.at(t)
+                else:
+                    # 兜底：没有 numpy 时按音节节奏开合，至少不是随机抖动
+                    phase = (t * 6.0) % 1.0
+                    weights = {"aa": 0.55 * math.sin(math.pi * phase) if 0 <= t < duration else 0.0}
                 if self.vmc is not None:
-                    self.vmc.set_mouth_open(random.uniform(0.2, 0.8))
-                await asyncio.sleep(0.1)
-            if self.vmc is not None:
-                self.vmc.set_mouth_open(0.0)
-
-            try:
-                os.unlink(audio_file)
-            except:
-                pass
-
+                    self.vmc.set_visemes(weights)
+                now = time.perf_counter()
+                if push_web and now - last_web >= 1.0 / 30.0:
+                    last_web = now
+                    self._push_avatar({"type": "lipsync",
+                                       "weights": {k: round(float(weights.get(k, 0.0)), 3) for k in VISEME_KEYS}})
+                await asyncio.sleep(frame_dt)
             return True
         except Exception as e:
             logger.error(f"[TTS] 播放失败: {e}")
             return False
+        finally:
+            if self.vmc is not None:
+                self.vmc.set_visemes({})
+            self._push_avatar({"type": "lipsync", "weights": {k: 0.0 for k in VISEME_KEYS}})
+            self._push_avatar({"type": "speaking", "value": False})
+            if audio_file:
+                try:
+                    os.unlink(audio_file)
+                except OSError:
+                    pass
 
     # ---------- 情绪检测 ----------
     def _detect_emotion(self, text: str) -> str:
@@ -851,6 +920,9 @@ class AgentManager:
             self._vmc_set_blink(0.0)
 
     def _start_natural_animation(self):
+        # EnhancedVMCClient 自带眨眼（带笑眼抑制），这里再起一个眨眼循环会出现"双重眨眼"，
+        # 所以不再启动 _auto_blink_loop（保留方法以兼容旧代码）
+        return
         if self._anim_task_blink is None:
             self._anim_task_blink = asyncio.create_task(self._auto_blink_loop())
             logger.info("✅ 自动眨眼已启动")
