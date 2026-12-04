@@ -1,42 +1,107 @@
-# ======================
-# MyBot 虚拟形象配置
-# ======================
+# ==========================================================
+# MyBot 虚拟形象配置（口型 / 表情 / 动作）
+# ----------------------------------------------------------
+# 读取顺序：程序内置默认值 ← 本文件 ← config/agents.yaml 里同名的段
+#   想长期修改：改本文件；在控制台保存的个人配置会写进 agents.yaml 并覆盖这里。
+# 改完后在控制台点「重载配置」即可生效（VMC 参数变化会自动重建发送端）。
+# 非法值会在日志里警告并使用默认值，不会导致程序起不来。
+# 详细说明：docs/AVATAR_CONFIG.md
+# ==========================================================
 
-avatar:
-  # 功能开关
-  enabled: true
-
-  # VMC 连接配置
-  vmc_ip: "127.0.0.1"
-  vmc_port: 39539
-
-  # 动画功能开关
-  enable_idle: true          # Idle 动画（身体微动、头部微倾）
-  enable_breathing: true     # 呼吸动画（胸部扩张、肩膀微动）
-  enable_blink: true         # 自动眨眼（2-5 秒随机间隔）
-  enable_saccade: true       # 眼球微动（避免死眼）
-  enable_lip_sync: true      # 口型同步（说话时嘴部动作）
-  enable_emotion: true       # 情绪表情（根据 AI 回复自动切换）
-
-  # 动画参数
-  idle_amount: 0.5           # Idle 强度 (0-1，建议 0.3-0.7)
-  breathing_speed: 0.5       # 呼吸速度 (0-1，建议 0.3-0.6)
-  blink_interval_min: 2.0    # 最小眨眼间隔 (秒)
-  blink_interval_max: 5.0    # 最大眨眼间隔 (秒)
-  emotion_sensitivity: 0.7   # 情绪敏感度 (0-1，越高越容易切换表情)
-
-  # 性能
-  stream_hz: 60.0            # VMC 刷新率 (30 或 60，低性能设备建议 30)
-
-# ======================
-# VMC 协议配置（兼容旧版）
-# ======================
-
+# ---------- 发送到 Warudo / VSeeFace（VMC 协议） ----------
 vmc:
   enabled: true
   ip: "127.0.0.1"
-  port: 39539
+  port: 39539                  # 与 Warudo 的 VMC Receiver 端口一致
+  stream_hz: 60.0              # 发送频率，低配电脑可用 30
+  blendshape_style: vrm0       # vrm0（A/I/U/E/O/Joy…，默认）| vrm1（aa/ih/…/happy）| all（所有别名，不推荐）
+  send_bones: false            # 由本程序发送头/身体/手臂骨骼；一般保持 false，交给 Warudo 自己的待机动画
+  idle_motion: true            # 仅 send_bones 时有效：头部轻微摇摆
+  breathing: true              # 仅 send_bones 时有效：呼吸
+  auto_blink: true             # 自动眨眼
+  blink_interval: [2.0, 5.5]   # 眨眼间隔范围（秒）
+  blink_duration: 0.16         # 一次眨眼时长（秒）
+  double_blink_chance: 0.12    # 连眨两下的概率
+  expression_hold: 4.0         # 表情最短保持（秒），0 = 一直保持直到下一个表情
+  expression_tail: 1.5         # 说完话后表情再保持（秒）
+  expression_switch_speed: 7.0 # 表情切入速度（越大越快，约 1/秒）
+  expression_fade_speed: 3.0   # 回落到中性的速度
+  talking_expression_scale: 0.7  # 说话时表情强度比例，避免与口型叠加把嘴拉坏
+  expression_weights: {}       # 各表情强度上限，例：{angry: 0.7}
+  expression_names: {}        # 逻辑名 → 模型里的形态键名，例：{surprised: Surprised, happy: [Joy, Smile]}
+  viseme_attack_rate: 35.0     # 口型张开速度
+  viseme_release_rate: 18.0    # 口型闭合速度（嘴“粘”就调大）
+  viseme_timeout: 0.25         # 多久收不到口型数据自动闭嘴（秒）
+  full_refresh_interval: 1.0   # 全量重发间隔（秒）：Warudo 晚于本程序打开或重启后会自动恢复
+  error_log_interval: 30.0     # 发送失败时日志最短间隔（秒）
+  gesture_overrides: {}        # 手势角度微调（度），例：{wave_right: {RightUpperArm: [0, -10, 25]}}
 
-# ======================
-# 其他配置保持不变...
-# ======================
+# ---------- 口型（由 TTS 音频分析） ----------
+lipsync:
+  audio_latency: 0.06          # 声卡输出延迟（秒）：嘴比声音快就调大，慢就调小；蓝牙耳机 0.15~0.25
+  gain: 1.0                    # 整体张嘴幅度
+  min_open: 0.0                # 有声音时最小张嘴（0.1~0.2 让轻声更明显）
+  noise_floor_db: -45.0        # 静音门限（TTS 有底噪时调高到 -40）
+  dynamic_range_db: 30.0       # 从门限到“完全张嘴”的范围，越小嘴张得越大
+  attack: 0.035                # 张嘴时间常数（秒）
+  release: 0.09                # 闭嘴时间常数（秒）
+  use_vowels: true             # false = 只用 A 口型（最稳妥）
+  formant_scale: 1.0           # 共振峰缩放：男声 0.85，女声 1.0，童声 1.15
+  vowel_sharpness: 6.0         # 元音判定果断程度
+  fps: 60.0                    # 分析帧率
+  push_to_web: true            # 同时驱动网页 VRM
+  web_push_fps: 30.0           # 推给网页的帧率
+  fallback: rhythm             # 音频分析失败时：rhythm（按音节节奏开合）| off（不动嘴）
+  mixer_buffer: 1024           # 播放缓冲（越小延迟越低，出现爆音就调大到 2048）
+
+# ---------- 表情选择 ----------
+expression:
+  prompt_hint: true            # 自动告诉主 AI 使用 {{expr:名称}} 标签
+  detect: true                 # 没有标签时用关键词识别情绪
+  detect_threshold: 1.5        # 识别门槛，越大越保守
+  default_intensity: 1.0       # 标签没写强度时的默认强度
+  hold: 4.0                    # 网页端表情最短保持（秒）
+  tail: 1.5                    # 网页端说完话后保持（秒）
+
+# ---------- 网页 VRM（/vrm 给 OBS，/vrm-viewer 调试） ----------
+vrm:
+  enabled: false               # /vrm 页面开关（/vrm-viewer 始终可用）
+  model_path: static/vrm/Chocolat.vrm
+  fallback_model: ""           # 主模型不存在时用哪个；留空自动找 static/vrm 下第一个 .vrm
+  scale: 1.0
+  x_offset: 0.0                # 单位：米
+  y_offset: 0.0
+  background_transparent: true
+  camera_fov: 30.0
+  camera_position: [0.0, 1.3, 3.0]
+  camera_target: [0.0, 1.0, 0.0]
+  light_intensity: 1.0
+  look_at: auto                # auto（OBS 看镜头、调试页跟随鼠标）| camera | mouse | none
+  crossfade: 0.4               # 动作切换过渡（秒）
+  idle_animation: idle
+  procedural_idle: true        # 没有 idle 动作文件时用程序化待机（不开则保持 T-Pose）
+  animations: {}               # 动作 ID → 文件，覆盖/追加内置表，例：
+  #   greet: {file: static/vrm/greet.vrma, loop: false}
+  #   sit:   {file: static/vrm/sit.vrma, loop: true}
+  procedural_fallback:         # 动作文件缺失/损坏时的替代：idle | wave | nod | shake | dance
+    idle: idle
+    greet: wave
+    dance1: dance
+    dance2: dance
+    kami: dance
+    doodle: dance
+  expression_names: {}        # 例：{surprised: Surprised}
+  expression_fallback:         # 模型缺某表情时的替代 [表情, 强度]
+    surprised: [happy, 0.35]
+    relaxed: [happy, 0.5]
+  talking_expression_scale: 0.7
+  relax_expression_overrides: true  # 把 VRM1 表情的 overrideMouth: block 放宽为 blend
+  jaw_fallback: true           # 模型没有任何口型表情时用下巴骨骼张嘴
+  jaw_max_angle: 0.25          # 下巴最大角度（弧度）
+  blink_interval: [2.0, 5.5]
+  blink_duration: 0.16
+  viseme_attack_rate: 35.0
+  viseme_release_rate: 18.0
+  expression_switch_speed: 7.0
+  expression_fade_speed: 4.0
+  libs: {}                     # 自定义 three.js / three-vrm 地址：three / three_addons / three_vrm / three_vrm_animation

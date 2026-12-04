@@ -1,5 +1,7 @@
 # VRM 动作与口型：问题原因、改法与调参说明
 
+> 全部配置项、兜底行为、接口说明已整理到 `AVATAR_CONFIG.md` 和 `AVATAR_API.md`，以那两份为准。
+
 本次改动涉及：`core/audio_lipsync.py`（新增）、`core/vmc_client.py`、`core/agent_manager.py`、
 `core/web_server.py`、`core/auth.py`、`static/vrm_viewer.html`。
 

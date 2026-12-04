@@ -1,0 +1,86 @@
+# ==========================================================
+# MyBot 主配置示例：复制为 config/agents.yaml 后按需修改
+#   cp config/agents.yaml.example config/agents.yaml
+# 密钥建议写在 config/.env（MYBOT_LLM_API_KEY=...），不要提交到仓库。
+# 大多数项也可以在 Web 控制台里修改，保存时只会合并改动的部分。
+# ==========================================================
+
+# ---------- 大模型 ----------
+llm_provider: deepseek          # deepseek | openai | qwen | custom
+llm_api_key: ""                 # 留空则读取环境变量 MYBOT_LLM_API_KEY
+llm_main_model: deepseek-chat
+llm_sub_model: deepseek-chat
+llm_custom_api_base: ""         # llm_provider: custom 时填写
+
+main_persona: |
+  你是傲娇的猫娘大小姐，说话简短可爱，句尾常带“喵~”。
+sub_persona: |
+  你是大小姐的管家，负责调用工具完成任务，汇报简洁准确。
+
+memory:
+  enabled: false
+  path: data/memory
+
+behavior:
+  proactive: false              # 群聊中不被 @ 也主动发言
+  group_at_only: true
+
+permissions:
+  admin_users: []
+  blacklist_users: []
+
+adapters:
+  onebot_ws_url: ws://127.0.0.1:3001
+
+web:
+  host: 127.0.0.1               # 局域网访问改成 0.0.0.0（不要映射到公网）
+  port: 8000
+
+# ---------- 语音 ----------
+tts:
+  enabled: false
+  provider: edge                # edge | qwen | siliconflow
+  edge_voice: zh-CN-XiaoyiNeural
+  speed: 1.0
+
+stt:
+  enabled: false
+
+content_filter:
+  enabled: false
+  mode: keyword
+  block_words: []
+
+# ---------- 虚拟形象 ----------
+# 完整参数和说明见 config/avatar_config.yaml 与 docs/AVATAR_CONFIG.md。
+# 这里写的同名项会覆盖 avatar_config.yaml，常用的是下面几项：
+vmc:
+  enabled: true
+  ip: 127.0.0.1
+  port: 39539
+  # blendshape_style: vrm1      # Warudo 里嘴不动时试试
+  # expression_names: {surprised: Surprised}
+
+lipsync:
+  audio_latency: 0.06
+
+vrm:
+  enabled: false                # 开启后 OBS 添加浏览器源 http://127.0.0.1:8000/vrm
+  model_path: static/vrm/Chocolat.vrm
+  scale: 1.0
+  x_offset: 0.0
+  y_offset: 0.0
+
+# ---------- 直播 / Minecraft ----------
+live:
+  enabled: false
+bilibili_live:
+  room_id: 0                    # 填直播间号且填了 cookie 才会启用
+  cookie: ""                    # 含 SESSDATA，等同登录态，切勿外传
+  uid: ""
+minecraft:
+  enabled: false
+  host: 127.0.0.1
+  port: 25565
+  username: MyBot_AI
+  proactive: false

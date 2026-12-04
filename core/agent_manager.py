@@ -29,6 +29,7 @@ from .web_server import log_messages
 from .vmc_client import VMCClient, EXPRESSIONS as VMC_EXPRESSIONS, GESTURES as VMC_GESTURES
 from .audio_lipsync import LipSyncSettings, analyze_pygame_sound, VISEME_KEYS
 from . import expression as exprmod
+from .avatar_settings import load_avatar_settings
 from .avatar import VirtualAvatar, AvatarConfig
 import core.web_server as ws
 
@@ -138,34 +139,77 @@ class AgentManager:
         self._start_natural_animation()
 
     def _load_vmc_config(self):
-        """加载 VMC 配置，用于 Warudo"""
+        """启动时加载虚拟形象配置并连接 Warudo（VMC）"""
         try:
             with open(self.config_path, "r", encoding="utf-8") as f:
-                config = yaml.safe_load(f)
-            self._load_lipsync_config(config)
-            vmc_config = config.get("vmc", {}) or {}
-            if vmc_config.get("enabled", True):
-                ip = vmc_config.get("ip", "127.0.0.1")
-                port = vmc_config.get("port", 39539)
-                self.vmc = VMCClient.from_config(vmc_config)
-                logger.info(f"✅ VMC 客户端已初始化（Warudo）: {ip}:{port}")
-            else:
-                self.vmc = None
-                logger.warning("⚠️ VMC 已禁用，Warudo 将无法接收指令")
+                config = yaml.safe_load(f) or {}
         except Exception as e:
-            logger.error(f"❌ VMC 初始化失败: {e}")
-            self.vmc = None
+            logger.error(f"❌ 读取配置失败，虚拟形象使用默认参数: {e}")
+            config = {}
+        self._apply_avatar_settings(config)
 
-    def _load_lipsync_config(self, config: dict):
-        """口型参数：lipsync 段（见 docs/VRM_MOTION_LIPSYNC.md）"""
-        lcfg = (config or {}).get("lipsync", {}) or {}
+    def _apply_avatar_settings(self, config: dict):
+        """
+        读取并校验 vmc / lipsync / expression / vrm 配置（默认值 ← avatar_config.yaml ← agents.yaml）。
+        VMC 参数有变化时重建发送端，所以在控制台改了配置后点“重载配置”即可生效，不用重启。
+        任何一步失败都不会影响 AI 对话和网页 VRM。
+        """
+        try:
+            st = load_avatar_settings(config)
+        except Exception as e:
+            logger.error(f"❌ 虚拟形象配置解析失败，使用默认值: {e}")
+            st = load_avatar_settings({}, avatar_path="")
+        self.avatar_settings = st
+        self._load_lipsync_config(st)
+        self.expression_config = st["expression"]
+
+        vmc_cfg = st["vmc"]
+        sig = json.dumps(vmc_cfg, sort_keys=True, ensure_ascii=False, default=str)
+        if sig == getattr(self, "_vmc_signature", None) and (self.vmc is not None or not vmc_cfg["enabled"]):
+            return
+        self._vmc_signature = sig
+        old, self.vmc = self.vmc, None
+        if old is not None:
+            try:
+                old.close()
+            except Exception:
+                pass
+        self.vmc_error = ""
+        if not vmc_cfg["enabled"]:
+            logger.info("ℹ️ VMC 已禁用：表情和口型只推送到网页 VRM")
+            return
+        try:
+            self.vmc = VMCClient.from_config(vmc_cfg)
+            logger.info(f"✅ VMC 发送端已启动（Warudo）: {vmc_cfg['ip']}:{vmc_cfg['port']}")
+        except Exception as e:
+            # 例如端口/IP 写错导致 socket 创建失败：不影响其他功能
+            self.vmc = None
+            self.vmc_error = str(e)
+            logger.error(f"❌ VMC 初始化失败（表情和口型仍会推送到网页 VRM）: {e}")
+
+    def _load_lipsync_config(self, settings: dict):
+        """口型参数：lipsync 段（见 docs/AVATAR_CONFIG.md）"""
+        lcfg = settings.get("lipsync", {}) if "lipsync" in settings else settings
         self.lipsync_settings = LipSyncSettings.from_config(lcfg)
         # 声卡输出延迟（秒）：play() 之后要过这么久声音才真正出来，口型要相应延后
-        try:
-            self.lipsync_audio_latency = float(lcfg.get("audio_latency", 0.06))
-        except (TypeError, ValueError):
-            self.lipsync_audio_latency = 0.06
+        self.lipsync_audio_latency = float(lcfg.get("audio_latency", 0.06))
         self.lipsync_web_push = bool(lcfg.get("push_to_web", True))
+        self.lipsync_web_fps = float(lcfg.get("web_push_fps", 30.0))
+        self.lipsync_fallback = str(lcfg.get("fallback", "rhythm"))
+        self.lipsync_mixer_buffer = int(lcfg.get("mixer_buffer", 1024))
+
+    def avatar_status(self) -> dict:
+        """给 /api/avatar/status 用的运行状态"""
+        st = getattr(self, "avatar_settings", {}) or {}
+        return {
+            "vmc": (self.vmc.status() if self.vmc is not None else
+                    {"enabled": bool(st.get("vmc", {}).get("enabled")), "running": False,
+                     "error": getattr(self, "vmc_error", "")}),
+            "tts_enabled": bool(self.tts and self.tts.enabled),
+            "audio_output": getattr(self, "_audio_error", "") or "ok",
+            "lipsync": {k: st.get("lipsync", {}).get(k) for k in ("audio_latency", "gain", "use_vowels", "fallback")},
+            "expression": {"current": ws.avatar_state.get("expression"), **st.get("expression", {})},
+        }
 
     def _push_avatar(self, data: dict):
         """把表情/口型/动作事件推给浏览器 VRM 页面（/vrm、/vrm-viewer）"""
@@ -246,10 +290,9 @@ class AgentManager:
         main_persona = config.get("main_persona", "")
         # 有虚拟形象时，自动告诉主 AI 怎么用 {{expr:..}} 标签（旧版从没告诉过模型，
         # 所以几乎总是走关键词兜底）。可用 expression.prompt_hint: false 关闭
-        expr_cfg = config.get("expression", {}) or {}
-        self.expression_config = expr_cfg
-        avatar_on = bool((config.get("vmc", {}) or {}).get("enabled", True)) or \
-            bool((config.get("vrm", {}) or {}).get("enabled", False))
+        self._apply_avatar_settings(config)
+        expr_cfg = self.expression_config
+        avatar_on = bool(self.avatar_settings["vmc"]["enabled"]) or bool(self.avatar_settings["vrm"]["enabled"])
         if avatar_on and expr_cfg.get("prompt_hint", True) and "{{expr:" not in main_persona:
             main_persona = main_persona + exprmod.PROMPT_HINT
         sub_persona = config.get("sub_persona", "")
@@ -490,7 +533,10 @@ class AgentManager:
             intensity = 1.0
         cfg = getattr(self, "expression_config", {}) or {}
         if self.vmc is not None:
-            self.vmc.set_expression(expr, intensity)
+            try:
+                self.vmc.set_expression(expr, intensity)
+            except Exception as e:
+                logger.warning(f"[表情] 发送到 Warudo 失败: {e}")
         self._push_avatar({"type": "expression", "name": expr, "weight": intensity,
                            "hold": float(cfg.get("hold", 4.0)), "tail": float(cfg.get("tail", 1.5))})
         logger.debug(f"[表情] {expr} @ {intensity:.2f}")
@@ -507,11 +553,15 @@ class AgentManager:
         没有标签时用关键词打分兜底；整条回复的第一段若识别不出情绪则回到 neutral，
         后续段识别不出就保持当前表情。
         """
-        segments, has_tags = exprmod.split_by_expression(raw_reply)
+        cfg = getattr(self, "expression_config", {}) or {}
+        segments, has_tags = exprmod.split_by_expression(raw_reply, float(cfg.get("default_intensity", 1.0)))
         if not segments:
             return
         if not has_tags or segments[0].expression is None:
-            emo, inten = exprmod.detect(" ".join(sg.text for sg in segments) if not has_tags else segments[0].text)
+            emo, inten = None, 0.0
+            if cfg.get("detect", True):
+                emo, inten = exprmod.detect(" ".join(sg.text for sg in segments) if not has_tags else segments[0].text,
+                                            threshold=float(cfg.get("detect_threshold", 1.5)))
             if emo:
                 segments[0].expression, segments[0].intensity = emo, inten
             elif first_in_reply:
@@ -621,7 +671,17 @@ class AgentManager:
 
             if not pygame.mixer.get_init():
                 # 小缓冲区降低输出延迟，口型更容易对齐
-                pygame.mixer.init(frequency=44100, size=-16, channels=2, buffer=1024)
+                try:
+                    pygame.mixer.init(frequency=44100, size=-16, channels=2,
+                                      buffer=getattr(self, "lipsync_mixer_buffer", 1024))
+                    self._audio_error = ""
+                except Exception as e:
+                    # 没有声卡/音频设备被占用：至少让皮套“说话”，按文字长度估算时长做节奏口型
+                    if getattr(self, "_audio_error", "") != str(e):
+                        logger.error(f"[TTS] 音频设备初始化失败，只驱动口型不出声: {e}")
+                    self._audio_error = str(e)
+                    await self._mouth_without_audio(text)
+                    return False
 
             sound = pygame.mixer.Sound(audio_file)
             settings = getattr(self, "lipsync_settings", None) or LipSyncSettings()
@@ -644,14 +704,15 @@ class AgentManager:
                     break
                 if track is not None:
                     weights = track.at(t)
+                elif getattr(self, "lipsync_fallback", "rhythm") == "rhythm":
+                    # 兜底：分析失败（如缺 numpy）时按音节节奏开合，至少不是随机抖动
+                    weights = self._rhythm_weights(t, duration)
                 else:
-                    # 兜底：没有 numpy 时按音节节奏开合，至少不是随机抖动
-                    phase = (t * 6.0) % 1.0
-                    weights = {"aa": 0.55 * math.sin(math.pi * phase) if 0 <= t < duration else 0.0}
+                    weights = {}
                 if self.vmc is not None:
                     self.vmc.set_visemes(weights)
                 now = time.perf_counter()
-                if push_web and now - last_web >= 1.0 / 30.0:
+                if push_web and now - last_web >= 1.0 / max(5.0, getattr(self, "lipsync_web_fps", 30.0)):
                     last_web = now
                     self._push_avatar({"type": "lipsync",
                                        "weights": {k: round(float(weights.get(k, 0.0)), 3) for k in VISEME_KEYS}})
@@ -670,6 +731,34 @@ class AgentManager:
                     os.unlink(audio_file)
                 except OSError:
                     pass
+
+    @staticmethod
+    def _rhythm_weights(t: float, duration: float) -> dict:
+        """按约 5.5 音节/秒的节奏开合，元音轮换，用于没有音频数据时"""
+        if not 0 <= t < duration:
+            return {}
+        syl = t * 5.5
+        phase = syl % 1.0
+        vowel = ("aa", "oh", "ee", "aa", "ou", "ih")[int(syl) % 6]
+        return {vowel: 0.6 * math.sin(math.pi * phase)}
+
+    async def _mouth_without_audio(self, text: str):
+        duration = min(30.0, max(0.6, len(exprmod.strip_tags(text)) * 0.22))
+        t0 = time.perf_counter()
+        try:
+            while True:
+                t = time.perf_counter() - t0
+                if t > duration:
+                    break
+                w = self._rhythm_weights(t, duration)
+                if self.vmc is not None:
+                    self.vmc.set_visemes(w)
+                self._push_avatar({"type": "lipsync", "weights": {k: round(float(w.get(k, 0.0)), 3) for k in VISEME_KEYS}})
+                await asyncio.sleep(1 / 30)
+        finally:
+            if self.vmc is not None:
+                self.vmc.set_visemes({})
+            self._push_avatar({"type": "lipsync", "weights": {k: 0.0 for k in VISEME_KEYS}})
 
     # ---------- 情绪检测 ----------
     def _detect_emotion(self, text: str) -> str:

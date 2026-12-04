@@ -195,11 +195,29 @@ async def startup_vmc():
 @app.websocket("/ws/vmc")
 async def websocket_vmc_relay(websocket: WebSocket):
     await vmc_manager.connect(websocket)
+    key = id(websocket)
     try:
         while True:
-            await websocket.receive_text()
+            raw = await websocket.receive_text()
+            # 网页 VRM 会回报自己的状态（模型是否加载、缺哪些表情/动作），给 /api/avatar/status 用
+            try:
+                msg = json.loads(raw)
+            except Exception:
+                continue
+            if isinstance(msg, dict) and msg.get("type") == "viewer_status":
+                status = {k: msg.get(k) for k in ("page", "model", "model_loaded", "error", "expressions",
+                                                  "missing_expressions", "missing_visemes", "mouth_mode",
+                                                  "animations_failed", "animation", "libs_ok")}
+                status["updated"] = datetime.now().isoformat(timespec="seconds")
+                viewer_status[key] = status
     except WebSocketDisconnect:
+        pass
+    finally:
         vmc_manager.disconnect(websocket)
+        viewer_status.pop(key, None)
+
+
+viewer_status: dict = {}
 
 # ============================================================
 # Minecraft 桥接 WebSocket 和连接管理
@@ -281,31 +299,69 @@ DEFAULT_ANIMATIONS = {
 }
 
 
-def _animation_table() -> dict:
+def _avatar_settings() -> dict:
+    from core.avatar_settings import load_avatar_settings
     try:
-        cfg = (load_config() or {}).get("vrm", {}) or {}
+        cfg = load_config() or {}
     except Exception:
         cfg = {}
+    return load_avatar_settings(cfg)
+
+
+def _animation_table(vrm_cfg: dict = None) -> dict:
+    """
+    动作 ID → {url, loop} 或 {procedural, loop}。
+    文件不存在 / 路径不合法时，若该 ID 配了程序化替代（vrm.procedural_fallback）则返回替代动作，
+    网页会用程序生成的挥手、点头、摇摆等动作顶上；没有替代的 ID 不会出现在列表里。
+    """
+    vrm_cfg = vrm_cfg if vrm_cfg is not None else _avatar_settings()["vrm"]
     table = {k: dict(v) for k, v in DEFAULT_ANIMATIONS.items()}
-    for k, v in (cfg.get("animations") or {}).items():
+    for k, v in (vrm_cfg.get("animations") or {}).items():
         if isinstance(v, str):
             v = {"file": v}
-        if isinstance(v, dict) and v.get("file"):
+        if isinstance(v, dict) and (v.get("file") or v.get("procedural")):
             table[str(k)] = {**table.get(str(k), {}), **v}
+    fallback = vrm_cfg.get("procedural_fallback") or {}
+    for pid in ("wave", "nod", "shake"):
+        table.setdefault(pid, {"procedural": pid, "loop": False})
     out = {}
     for k, v in table.items():
-        f = str(v["file"]).replace("\\", "/").lstrip("/")
-        if not f.startswith("static/") or ".." in f:
-            continue
-        if not Path(f).exists():
-            continue
-        out[k] = {"url": "/" + quote(f), "loop": bool(v.get("loop", k == "idle"))}
+        loop = bool(v.get("loop", k == "idle"))
+        f = str(v.get("file") or "").replace("\\", "/").lstrip("/")
+        if f and f.startswith("static/") and ".." not in f and Path(f).is_file():
+            out[k] = {"url": "/" + quote(f), "loop": loop, "fallback": fallback.get(k)}
+        elif v.get("procedural") or fallback.get(k):
+            out[k] = {"procedural": v.get("procedural") or fallback.get(k), "loop": loop,
+                      "missing_file": f or None}
     return out
 
 
 @app.get("/api/avatar/animations")
 async def get_avatar_animations():
     return _animation_table()
+
+
+@app.get("/api/avatar/status")
+async def get_avatar_status():
+    """虚拟形象整体状态：Warudo 发送端、已打开的网页 VRM、动作表、关键配置"""
+    st = _avatar_settings()
+    agent_status = None
+    try:
+        from plugins.agent_plugin import agent
+        agent_status = agent.avatar_status()
+    except Exception as e:
+        agent_status = {"error": f"AgentManager 不可用: {e}"}
+    from core.avatar_settings import resolve_vrm_model
+    anims = _animation_table(st["vrm"])
+    return {
+        "agent": agent_status,
+        "viewers": list(viewer_status.values()),
+        "vrm": {"enabled": st["vrm"]["enabled"], "configured_model": st["vrm"]["model_path"],
+                "resolved_model": resolve_vrm_model(st["vrm"])},
+        "animations": anims,
+        "animations_missing_file": sorted(k for k, v in anims.items() if v.get("missing_file")),
+        "state": avatar_state,
+    }
 
 @app.get("/api/avatar/state")
 async def get_avatar_state():
@@ -753,43 +809,56 @@ def _render_vrm_viewer(page_cfg: dict) -> HTMLResponse:
 
 
 def _vrm_page_config(for_obs: bool) -> dict:
-    try:
-        vrm_config = (load_config() or {}).get("vrm", {}) or {}
-    except Exception:
-        vrm_config = {}
-    model_path = str(vrm_config.get("model_path") or "static/vrm/Chocolat.vrm").replace("\\", "/").lstrip("/")
-
-    def num(key, default):
-        try:
-            return float(vrm_config.get(key, default))
-        except (TypeError, ValueError):
-            return default
+    from core.avatar_settings import resolve_vrm_model, resolve_libs
+    st = _avatar_settings()
+    v = st["vrm"]
+    model = resolve_vrm_model(v)
     return {
-        "modelUrl": "/" + quote(model_path),
-        "scale": num("scale", 1.0),
-        "xOffset": num("x_offset", 0.0),
-        "yOffset": num("y_offset", 0.0),
-        "transparent": bool(vrm_config.get("background_transparent", True)) if for_obs else False,
+        "modelUrl": ("/" + quote(model)) if model else None,
+        "modelMissing": None if model else v.get("model_path"),
+        "scale": v["scale"], "xOffset": v["x_offset"], "yOffset": v["y_offset"],
+        "transparent": bool(v["background_transparent"]) if for_obs else False,
         "showUi": not for_obs,
-        "crossfade": num("crossfade", 0.4),
-        "idle": str(vrm_config.get("idle_animation", "idle")),
+        "cameraFov": v["camera_fov"], "cameraPosition": v["camera_position"], "cameraTarget": v["camera_target"],
+        "lightIntensity": v["light_intensity"],
+        "lookAt": v["look_at"],
+        "crossfade": v["crossfade"],
+        "idle": v["idle_animation"],
+        "proceduralIdle": v["procedural_idle"],
         # 逻辑表情名 → 模型中的表情名，例如 {surprised: "Surprised"}
-        "expressionNames": {str(k): str(v) for k, v in (vrm_config.get("expression_names") or {}).items()},
-        "talkingExpressionScale": num("talking_expression_scale", 0.7),
-        "relaxOverrides": bool(vrm_config.get("relax_expression_overrides", True)),
+        "expressionNames": {str(k): str(x) for k, x in (v.get("expression_names") or {}).items()},
+        "expressionFallback": v.get("expression_fallback") or {},
+        "talkingExpressionScale": v["talking_expression_scale"],
+        "relaxOverrides": v["relax_expression_overrides"],
+        "jawFallback": v["jaw_fallback"], "jawMaxAngle": v["jaw_max_angle"],
+        "blinkInterval": v["blink_interval"], "blinkDuration": v["blink_duration"],
+        "visemeAttack": v["viseme_attack_rate"], "visemeRelease": v["viseme_release_rate"],
+        "exprSwitchSpeed": v["expression_switch_speed"], "exprFadeSpeed": v["expression_fade_speed"],
+        "exprHold": st["expression"]["hold"], "exprTail": st["expression"]["tail"],
+        "page": "obs" if for_obs else "viewer",
     }
+
+
+def _render_vrm_page(for_obs: bool) -> HTMLResponse:
+    from core.avatar_settings import resolve_libs
+    st = _avatar_settings()
+    libs = resolve_libs(st["vrm"])
+    resp = _render_vrm_viewer(_vrm_page_config(for_obs))
+    importmap = {"imports": {
+        "three": libs["three"], "three/addons/": libs["three_addons"],
+        "@pixiv/three-vrm": libs["three_vrm"], "@pixiv/three-vrm-animation": libs["three_vrm_animation"],
+    }}
+    body = resp.body.decode("utf-8").replace("/*__MYBOT_IMPORTMAP__*/null", json.dumps(importmap))
+    return HTMLResponse(body, status_code=resp.status_code)
 
 
 @app.get("/vrm", response_class=HTMLResponse)
 def vrm_display():
     """OBS 浏览器源使用的透明背景 VRM 页面"""
-    try:
-        enabled = ((load_config() or {}).get("vrm", {}) or {}).get("enabled")
-    except Exception:
-        enabled = False
-    if not enabled:
-        return HTMLResponse("<h1>VRM 未启用，请在配置文件或仪表盘中开启</h1>")
-    return _render_vrm_viewer(_vrm_page_config(for_obs=True))
+    if not _avatar_settings()["vrm"]["enabled"]:
+        return HTMLResponse("<h1>VRM 未启用，请在配置文件或仪表盘中开启（vrm.enabled: true）</h1>"
+                            "<p>调试可直接打开 <a href='/vrm-viewer'>/vrm-viewer</a>。</p>")
+    return _render_vrm_page(for_obs=True)
 
 # ============================================================
 # TTS 测试页面
@@ -995,30 +1064,53 @@ def tts_test_page():
 # ============================================================
 @app.post("/api/vmc/test")
 async def test_vmc_connection(request: Request):
+    """
+    向 Warudo 连续发送 3 秒：开心表情 + 依次 A/I/U/E/O 口型。
+    如果主程序已经有发往同一地址的 VMC 发送端，就直接用它（另开一个发送端会和主发送端互相覆盖，表情一闪就没）。
+    注意：UDP 发出去不代表对方收到了，请以 Warudo 画面为准。
+    """
     data = await request.json()
-    ip = data.get("ip", "127.0.0.1")
-    port = data.get("port", 39539)
+    ip = str(data.get("ip", "127.0.0.1")).strip()
     try:
-        # VMC 数据必须持续发送才能让 Warudo 保持住表情，这里持续 3 秒。
-        from core.vmc_client import VMCClient
+        port = int(data.get("port", 39539))
+    except (TypeError, ValueError):
+        return {"success": False, "message": "端口必须是数字"}
+    from core.vmc_client import VMCClient
+    client, temp = None, False
+    try:
         try:
-            vmc_cfg = dict((load_config() or {}).get("vmc", {}) or {})
+            from plugins.agent_plugin import agent
+            if agent.vmc is not None and agent.vmc.status()["target"] == f"{ip}:{port}":
+                client = agent.vmc
         except Exception:
-            vmc_cfg = {}
-        vmc_cfg.update({"ip": ip, "port": port})
-        client = VMCClient.from_config(vmc_cfg)
+            client = None
+        if client is None:
+            vmc_cfg = dict(_avatar_settings()["vmc"])
+            vmc_cfg.update({"ip": ip, "port": port})
+            client, temp = VMCClient.from_config(vmc_cfg), True
         client.set_expression("happy", 1.0)
-        await asyncio.sleep(3)
-        client.reset_all()
-        client.close()
-        return {"success": True, "message": f"已持续发送 3 秒开心表情到 {ip}:{port}，请观察 Warudo 皮套"}
+        for v in ("aa", "ih", "ou", "ee", "oh"):
+            for _ in range(6):
+                client.set_visemes({v: 0.8})
+                await asyncio.sleep(0.1)
+        client.set_visemes({})
+        await asyncio.sleep(0.5)
+        client.set_expression("neutral", 1.0)
+        st = client.status()
+        if st.get("send_errors"):
+            return {"success": False, "message": f"发送出错 {st['send_errors']} 次：{st['last_error']}，请检查 IP/端口"}
+        return {"success": True, "message": f"已向 {ip}:{port} 发送 3 秒开心表情和 A/I/U/E/O 口型，请观察 Warudo 皮套。"
+                                             f"没反应请检查 Warudo 的 VMC Receiver 端口和 vmc.blendshape_style"}
     except Exception as e:
         return {"success": False, "message": str(e)}
+    finally:
+        if temp and client is not None:
+            client.close()
 
 @app.get("/vrm-viewer", response_class=HTMLResponse)
 def vrm_viewer_page():
     """调试用预览页（带状态面板和动作按钮）"""
-    return _render_vrm_viewer(_vrm_page_config(for_obs=False))
+    return _render_vrm_page(for_obs=False)
 
 # ============================================================
 # 主仪表盘 HTML（专业版）

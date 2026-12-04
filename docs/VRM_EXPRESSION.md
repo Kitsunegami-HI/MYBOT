@@ -1,5 +1,7 @@
 # 表情切换：问题原因、改法与调参说明
 
+> 全部配置项、兜底行为、接口说明已整理到 `AVATAR_CONFIG.md` 和 `AVATAR_API.md`，以那两份为准。
+
 本次涉及：`core/expression.py`（新增）、`core/agent_manager.py`、`core/vmc_client.py`、
 `core/web_server.py`、`static/vrm_viewer.html`。动作和口型部分见 `VRM_MOTION_LIPSYNC.md`。
 

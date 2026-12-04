@@ -393,7 +393,36 @@ class EnhancedVMCClient:
         expression_weights: Optional[dict] = None,
         talking_expression_scale: float = 0.7,
         expression_tail: float = 1.5,
+        tuning: Optional[dict] = None,
     ):
+        # 细调参数（均可在配置里改，见 core/avatar_settings.py 的 DEFAULTS["vmc"]）
+        t = tuning or {}
+
+        def tf(key, default):
+            try:
+                return float(t.get(key, default))
+            except (TypeError, ValueError):
+                return default
+        self.expr_switch_speed = tf("expression_switch_speed", 7.0)
+        self.expr_fade_speed = tf("expression_fade_speed", 3.0)
+        self.viseme_attack_rate = tf("viseme_attack_rate", 35.0)
+        self.viseme_release_rate = tf("viseme_release_rate", 18.0)
+        self.viseme_timeout = tf("viseme_timeout", 0.25)
+        self.full_refresh_interval = tf("full_refresh_interval", 1.0)
+        self.blink_duration = max(0.05, tf("blink_duration", 0.16))
+        self.double_blink_chance = clamp(tf("double_blink_chance", 0.12), 0.0, 1.0)
+        self.error_log_interval = tf("error_log_interval", 30.0)
+        try:
+            bi = [float(x) for x in t.get("blink_interval", (2.0, 5.5))]
+            self.blink_interval = (min(bi), max(max(bi), min(bi) + 0.1))
+        except (TypeError, ValueError):
+            self.blink_interval = (2.0, 5.5)
+        # 发送状态（给 /api/avatar/status 用）
+        self.packets_sent = 0
+        self.send_errors = 0
+        self.last_error = ""
+        self.last_error_time = 0.0
+        self._last_error_log = 0.0
         self.ip = ip
         self.port = int(port)
         self.stream_hz = float(stream_hz)
@@ -440,7 +469,7 @@ class EnhancedVMCClient:
         self._expr_value: Dict[str, float] = {k: 0.0 for k in EXPRESSIONS}
         self._expr_name = "neutral"
         self._expr_set_time = 0.0
-        self._expr_speed = 6.0  # 1/秒，表情交叉淡入淡出速度
+        self._expr_speed = self.expr_switch_speed  # 1/秒，表情交叉淡入淡出速度
 
         self._vis_target: Dict[str, float] = {k: 0.0 for k in VISEMES}
         self._vis_value: Dict[str, float] = {k: 0.0 for k in VISEMES}
@@ -511,17 +540,17 @@ class EnhancedVMCClient:
             deadline = max(self._expr_set_time + self.expression_hold, self._last_talk_time + self.expression_tail)
             if now > deadline:
                 self._set_expression_target("neutral", 1.0)
-                self._expr_speed = 3.0   # 回落比切换慢一些，更自然
+                self._expr_speed = self.expr_fade_speed   # 回落比切换慢一些，更自然
         for k in self._expr_value:
             self._expr_value[k] = self._approach(self._expr_value[k], self._expr_target[k], self._expr_speed, delta)
 
         # --- 口型：目标值由 set_visemes 推送；超过 0.25 秒没有新数据则自动闭嘴 ---
-        if now - self._vis_last_update > 0.25:
+        if now - self._vis_last_update > self.viseme_timeout:
             for k in self._vis_target:
                 self._vis_target[k] = 0.0
         for k in self._vis_value:
             tgt = self._vis_target[k]
-            rate = 35.0 if tgt > self._vis_value[k] else 18.0  # 快开慢合
+            rate = self.viseme_attack_rate if tgt > self._vis_value[k] else self.viseme_release_rate  # 快开慢合
             self._vis_value[k] = self._approach(self._vis_value[k], tgt, rate, delta)
         self._talking = any(v > 0.02 for v in self._vis_value.values())
         if self._talking or now - self._vis_last_update < 0.3 and any(self._vis_target.values()):
@@ -560,12 +589,13 @@ class EnhancedVMCClient:
                 st.is_blinking = True
                 st.blink_phase = 0.0
             return 0.0
-        st.blink_phase += delta / 0.16  # 一次眨眼约 160ms
+        st.blink_phase += delta / self.blink_duration
         if st.blink_phase >= 1.0:
             st.is_blinking = False
             st.blink_phase = 0.0
             # 偶尔连眨两次，更自然
-            gap = random.uniform(0.15, 0.3) if random.random() < 0.12 else random.uniform(*st.blink_interval)
+            gap = (random.uniform(0.15, 0.3) if random.random() < self.double_blink_chance
+                   else random.uniform(*self.blink_interval))
             st.next_blink_time = now + gap
             return 0.0
         p = st.blink_phase
@@ -621,7 +651,7 @@ class EnhancedVMCClient:
 
     def _flush(self, values: Dict[str, float], bones=None):
         now = time.time()
-        full = now - self._last_full_send > 1.0
+        full = now - self._last_full_send > self.full_refresh_interval
         if full:
             self._last_full_send = now
         messages = []
@@ -646,10 +676,36 @@ class EnhancedVMCClient:
             self._send(_osc_bundle(*part))
 
     def _send(self, packet: bytes):
+        """
+        UDP 是无连接的：Warudo 没开时通常不会报错，数据直接丢掉，等 Warudo 打开后
+        靠每秒一次的全量刷新自动恢复，无需重启本程序。
+        真正的发送错误（IP 写错、主机名解析失败、网卡断开等）只计数并按间隔打印，不会刷屏或中断。
+        """
         try:
             self.sock.sendto(packet, (self.ip, self.port))
-        except Exception as e:
-            logger.debug("[EnhancedVMC] 发送失败：%s", e)
+            self.packets_sent += 1
+        except OSError as e:
+            self.send_errors += 1
+            self.last_error = str(e)
+            self.last_error_time = time.time()
+            if self.last_error_time - self._last_error_log > self.error_log_interval:
+                self._last_error_log = self.last_error_time
+                logger.warning("[VMC] 发送到 %s:%s 失败（累计 %d 次）：%s。请检查 vmc.ip / vmc.port，"
+                               "表情和口型仍会推送到网页 VRM", self.ip, self.port, self.send_errors, e)
+
+    def status(self) -> dict:
+        return {
+            "target": f"{self.ip}:{self.port}",
+            "running": bool(self._stream_thread and self._stream_thread.is_alive()),
+            "packets_sent": self.packets_sent,
+            "send_errors": self.send_errors,
+            "last_error": self.last_error,
+            "last_error_time": self.last_error_time,
+            "blendshape_style": self.blendshape_style,
+            "send_bones": self.send_bones,
+            "expression": self._expr_name,
+            "talking": self._talking,
+        }
 
     # ============= 公开接口 =============
 
@@ -662,7 +718,7 @@ class EnhancedVMCClient:
             self._expr_target[emotion] = clamp(intensity, 0.0, 1.0) * cap
         self._expr_name = emotion
 
-    def set_expression(self, emotion: str, intensity: float = 1.0, transition: float = 0.25):
+    def set_expression(self, emotion: str, intensity: float = 1.0, transition: Optional[float] = None):
         if isinstance(emotion, EmotionType):
             emotion = emotion.value
         emotion = str(emotion)
@@ -676,7 +732,9 @@ class EnhancedVMCClient:
             self._set_expression_target(emotion, intensity)
             self._expr_set_time = time.time()
             if transition and transition > 0:
-                self._expr_speed = max(2.0, min(20.0, 1.8 / transition))
+                self._expr_speed = max(0.5, min(50.0, 1.8 / transition))
+            else:
+                self._expr_speed = self.expr_switch_speed
 
     def set_visemes(self, weights: Dict[str, float]):
         """设置五元音口型权重（0~1），由音频口型分析每帧调用"""
@@ -799,7 +857,11 @@ class VMCClient:
             expression_weights=c.get("expression_weights"),
             talking_expression_scale=c.get("talking_expression_scale", 0.7),
             expression_tail=c.get("expression_tail", 1.5),
+            tuning=c,
         )
+
+    def status(self) -> dict:
+        return self._enhanced.status()
 
     @property
     def enhanced(self) -> EnhancedVMCClient:

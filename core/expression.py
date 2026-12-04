@@ -57,7 +57,7 @@ class Segment:
     intensity: float = 1.0
 
 
-def split_by_expression(text: str) -> Tuple[List[Segment], bool]:
+def split_by_expression(text: str, default_intensity: float = 1.0) -> Tuple[List[Segment], bool]:
     """
     按 {{expr}} 标签把回复切成若干段：每段从标签处开始使用该表情。
     返回 (段列表, 是否有显式标签)。没有标签时返回一个 expression=None 的整段。
@@ -75,9 +75,9 @@ def split_by_expression(text: str) -> Tuple[List[Segment], bool]:
         body = strip_tags(text[m.end():end])
         expr = normalize(m.group(1))
         try:
-            inten = max(0.0, min(1.0, float(m.group(2)))) if m.group(2) else 1.0
+            inten = max(0.0, min(1.0, float(m.group(2)))) if m.group(2) else default_intensity
         except ValueError:
-            inten = 1.0
+            inten = default_intensity
         if segs and not body.strip():
             # 标签后没有文字（例如句末的标签）：作用于前一段
             if expr:
