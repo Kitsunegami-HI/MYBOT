@@ -165,7 +165,8 @@ class AgentManager:
 
         vmc_cfg = st["vmc"]
         sig = json.dumps(vmc_cfg, sort_keys=True, ensure_ascii=False, default=str)
-        if sig == getattr(self, "_vmc_signature", None) and (self.vmc is not None or not vmc_cfg["enabled"]):
+        # 只在 VMC 配置变化时重建；创建失败也不在每条消息里反复重试（改配置后重载即可再试）
+        if sig == getattr(self, "_vmc_signature", None):
             return
         self._vmc_signature = sig
         old, self.vmc = self.vmc, None

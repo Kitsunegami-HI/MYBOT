@@ -85,6 +85,7 @@ DEFAULTS: Dict[str, Dict[str, Any]] = {
         "use_vowels": True,
         "formant_scale": 1.0,
         "vowel_sharpness": 6.0,
+        "vowel_smoothing": 0.05,             # 元音口型切换平滑（秒）
         "fps": 60.0,
         "push_to_web": True,
         "web_push_fps": 30.0,
@@ -133,6 +134,7 @@ DEFAULTS: Dict[str, Dict[str, Any]] = {
         "blink_duration": 0.16,
         "viseme_attack_rate": 35.0,
         "viseme_release_rate": 18.0,
+        "viseme_timeout": 0.3,               # 多久收不到口型数据自动闭嘴（秒）
         "expression_switch_speed": 7.0,
         "expression_fade_speed": 4.0,
         "libs": {},                          # 覆盖 three.js / three-vrm 的加载地址
@@ -151,14 +153,14 @@ RANGES = {
     ("lipsync", "audio_latency"): (-1, 2), ("lipsync", "gain"): (0, 3), ("lipsync", "min_open"): (0, 1),
     ("lipsync", "noise_floor_db"): (-90, -10), ("lipsync", "dynamic_range_db"): (6, 80),
     ("lipsync", "attack"): (0.005, 1), ("lipsync", "release"): (0.005, 2),
-    ("lipsync", "formant_scale"): (0.6, 1.6), ("lipsync", "vowel_sharpness"): (0.5, 30),
+    ("lipsync", "formant_scale"): (0.6, 1.6), ("lipsync", "vowel_sharpness"): (0.5, 30), ("lipsync", "vowel_smoothing"): (0.005, 0.5),
     ("lipsync", "fps"): (15, 120), ("lipsync", "web_push_fps"): (5, 60), ("lipsync", "mixer_buffer"): (256, 8192),
     ("expression", "detect_threshold"): (0, 20), ("expression", "hold"): (0, 600),
     ("expression", "tail"): (0, 60), ("expression", "default_intensity"): (0, 1),
     ("vrm", "scale"): (0.01, 100), ("vrm", "camera_fov"): (5, 120), ("vrm", "light_intensity"): (0, 10),
     ("vrm", "crossfade"): (0, 5), ("vrm", "talking_expression_scale"): (0, 1),
     ("vrm", "jaw_max_angle"): (0, 1.2), ("vrm", "blink_duration"): (0.05, 1.0),
-    ("vrm", "viseme_attack_rate"): (1, 100), ("vrm", "viseme_release_rate"): (1, 100),
+    ("vrm", "viseme_attack_rate"): (1, 100), ("vrm", "viseme_release_rate"): (1, 100), ("vrm", "viseme_timeout"): (0.05, 5),
     ("vrm", "expression_switch_speed"): (0.5, 50), ("vrm", "expression_fade_speed"): (0.2, 50),
 }
 CHOICES = {

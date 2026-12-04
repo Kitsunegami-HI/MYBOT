@@ -256,6 +256,7 @@ MIT License
 
 ## 虚拟形象（VRM / Warudo）
 
-- 配置与调参、兜底行为：[docs/AVATAR_CONFIG.md](docs/AVATAR_CONFIG.md)（参数在 `config/avatar_config.yaml`）
+- 调参速查（每个参数调大/调小的效果）：[docs/AVATAR_TUNING.md](docs/AVATAR_TUNING.md)
+- 配置与兜底行为：[docs/AVATAR_CONFIG.md](docs/AVATAR_CONFIG.md)（参数在 `config/avatar_config.yaml`）
 - 页面、接口、WebSocket 消息与 AI 标签：[docs/AVATAR_API.md](docs/AVATAR_API.md)
 - OBS 浏览器源：`http://127.0.0.1:8000/vrm`；调试页：`/vrm-viewer`

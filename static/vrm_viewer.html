@@ -87,7 +87,7 @@ const CFG = Object.assign({
   crossfade: 0.4, idle: 'idle', proceduralIdle: true,
   expressionNames: {}, expressionFallback: { surprised: ['happy', 0.35], relaxed: ['happy', 0.5] },
   talkingExpressionScale: 0.7, relaxOverrides: true, jawFallback: true, jawMaxAngle: 0.25,
-  blinkInterval: [2.0, 5.5], blinkDuration: 0.16, visemeAttack: 35, visemeRelease: 18,
+  blinkInterval: [2.0, 5.5], blinkDuration: 0.16, visemeAttack: 35, visemeRelease: 18, visemeTimeout: 0.3,
   exprSwitchSpeed: 7, exprFadeSpeed: 4, exprHold: 4.0, exprTail: 1.5,
 }, injected || {});
 const qs = new URLSearchParams(location.search);
@@ -403,7 +403,7 @@ function applyMouth(em, values) {
 function updateFace(dt) {
   const em = vrm.expressionManager;
   const t = now();
-  if (t - visLastUpdate > 0.3) for (const k of VISEMES) visTarget[k] = 0;
+  if (t - visLastUpdate > CFG.visemeTimeout) for (const k of VISEMES) visTarget[k] = 0;
   let talking = false;
   const mouth = {};
   for (const k of VISEMES) {

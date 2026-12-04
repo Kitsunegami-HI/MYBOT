@@ -55,6 +55,7 @@ class LipSyncSettings:
     formant_scale: float = 1.0        # 共振峰缩放：男声 0.85，童声 1.15
     vowel_sharpness: float = 6.0      # 元音判定的"果断"程度，越大越接近单一口型
     use_vowels: bool = True           # 关闭后只用 aa 一个口型（最稳妥）
+    vowel_smoothing: float = 0.05     # 元音口型切换的平滑时间（秒），越大口型变化越柔和
 
     @classmethod
     def from_config(cls, cfg: Optional[dict]) -> "LipSyncSettings":
@@ -170,7 +171,7 @@ def analyze_samples(samples, sample_rate: int, sample_size_bits: int = 16,
     a_rel = 1 - math.exp(-dt / max(1e-3, settings.release))
     open_v = 0.0
     smooth_vowel = {k2: 0.0 for k2 in VISEME_KEYS}
-    a_vowel = 1 - math.exp(-dt / 0.05)
+    a_vowel = 1 - math.exp(-dt / max(1e-3, settings.vowel_smoothing))
 
     frames: List[Dict[str, float]] = []
     for i in range(n_frames):

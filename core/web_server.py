@@ -832,7 +832,7 @@ def _vrm_page_config(for_obs: bool) -> dict:
         "relaxOverrides": v["relax_expression_overrides"],
         "jawFallback": v["jaw_fallback"], "jawMaxAngle": v["jaw_max_angle"],
         "blinkInterval": v["blink_interval"], "blinkDuration": v["blink_duration"],
-        "visemeAttack": v["viseme_attack_rate"], "visemeRelease": v["viseme_release_rate"],
+        "visemeAttack": v["viseme_attack_rate"], "visemeRelease": v["viseme_release_rate"], "visemeTimeout": v["viseme_timeout"],
         "exprSwitchSpeed": v["expression_switch_speed"], "exprFadeSpeed": v["expression_fade_speed"],
         "exprHold": st["expression"]["hold"], "exprTail": st["expression"]["tail"],
         "page": "obs" if for_obs else "viewer",

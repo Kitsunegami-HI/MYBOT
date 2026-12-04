@@ -48,6 +48,7 @@ lipsync:
   use_vowels: true             # false = 只用 A 口型（最稳妥）
   formant_scale: 1.0           # 共振峰缩放：男声 0.85，女声 1.0，童声 1.15
   vowel_sharpness: 6.0         # 元音判定果断程度
+  vowel_smoothing: 0.05        # 元音口型切换平滑（秒）：大=口型变化柔和但跟不上快语速，小=灵敏但易抖
   fps: 60.0                    # 分析帧率
   push_to_web: true            # 同时驱动网页 VRM
   web_push_fps: 30.0           # 推给网页的帧率
@@ -102,6 +103,7 @@ vrm:
   blink_duration: 0.16
   viseme_attack_rate: 35.0
   viseme_release_rate: 18.0
+  viseme_timeout: 0.3          # 多久收不到口型数据自动闭嘴（秒）
   expression_switch_speed: 7.0
   expression_fade_speed: 4.0
   libs: {}                     # 自定义 three.js / three-vrm 地址：three / three_addons / three_vrm / three_vrm_animation
