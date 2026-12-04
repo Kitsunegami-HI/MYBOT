@@ -252,7 +252,16 @@ async def set_avatar_control(request: Request):
     if "animation" in data:
         await vmc_manager.broadcast({"type": "animation", "name": str(data["animation"])})
     if "expression" in data:
-        await vmc_manager.broadcast({"type": "expression", "name": str(data["expression"]), "weight": 1.0})
+        try:
+            weight = float(data.get("weight", 1.0))
+        except (TypeError, ValueError):
+            weight = 1.0
+        try:
+            # 走 AgentManager：同时驱动 Warudo（VMC）和网页，名字统一规范化
+            from plugins.agent_plugin import agent
+            agent._apply_expression(str(data["expression"]), weight)
+        except Exception:
+            await vmc_manager.broadcast({"type": "expression", "name": str(data["expression"]), "weight": weight})
     if "mouth_open" in data:
         await vmc_manager.broadcast({"type": "lipsync", "weights": {"aa": avatar_state["mouth_open"]}})
     return {"status": "ok"}
@@ -764,6 +773,10 @@ def _vrm_page_config(for_obs: bool) -> dict:
         "showUi": not for_obs,
         "crossfade": num("crossfade", 0.4),
         "idle": str(vrm_config.get("idle_animation", "idle")),
+        # 逻辑表情名 → 模型中的表情名，例如 {surprised: "Surprised"}
+        "expressionNames": {str(k): str(v) for k, v in (vrm_config.get("expression_names") or {}).items()},
+        "talkingExpressionScale": num("talking_expression_scale", 0.7),
+        "relaxOverrides": bool(vrm_config.get("relax_expression_overrides", True)),
     }
 
 

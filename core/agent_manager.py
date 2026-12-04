@@ -28,6 +28,7 @@ from .debug import setup_debug
 from .web_server import log_messages
 from .vmc_client import VMCClient, EXPRESSIONS as VMC_EXPRESSIONS, GESTURES as VMC_GESTURES
 from .audio_lipsync import LipSyncSettings, analyze_pygame_sound, VISEME_KEYS
+from . import expression as exprmod
 from .avatar import VirtualAvatar, AvatarConfig
 import core.web_server as ws
 
@@ -243,6 +244,14 @@ class AgentManager:
         memory_path = memory_cfg.get("path", "data/memory") if memory_enabled else None
 
         main_persona = config.get("main_persona", "")
+        # 有虚拟形象时，自动告诉主 AI 怎么用 {{expr:..}} 标签（旧版从没告诉过模型，
+        # 所以几乎总是走关键词兜底）。可用 expression.prompt_hint: false 关闭
+        expr_cfg = config.get("expression", {}) or {}
+        self.expression_config = expr_cfg
+        avatar_on = bool((config.get("vmc", {}) or {}).get("enabled", True)) or \
+            bool((config.get("vrm", {}) or {}).get("enabled", False))
+        if avatar_on and expr_cfg.get("prompt_hint", True) and "{{expr:" not in main_persona:
+            main_persona = main_persona + exprmod.PROMPT_HINT
         sub_persona = config.get("sub_persona", "")
         signature = (api_key, api_base, main_model, sub_model, main_persona, sub_persona, memory_path)
         if signature != self._llm_signature:
@@ -465,48 +474,59 @@ class AgentManager:
         return outputs
 
     # ---------- Warudo 控制（VMC） ----------
-    def _vmc_set_expression(self, expression: str, context: str = ""):
-        """设置表情（发送给 Warudo）"""
-        print(f"🔍 [DEBUG] _vmc_set_expression 被调用: {expression}")  # 调试
-        
-        if self.vmc is None:
-            # 没有 Warudo 时仍然驱动网页里的 VRM
-            self._push_avatar({"type": "expression", "name": str(expression).strip().lower(), "weight": 1.0})
+    def _apply_expression(self, expression: str, intensity: float = 1.0):
+        """
+        切换表情：同时发给 Warudo（VMC）和网页 VRM。
+        表情名先规范化（joy/smile/开心 → happy 等），不认识的名字直接忽略，
+        不再像旧版那样落回 neutral（那会把正在显示的表情硬切掉）。
+        """
+        expr = exprmod.normalize(expression)
+        if expr is None:
+            logger.info(f"[表情] 忽略未知表情名: {expression}")
             return
-
-        self._blink_paused = True
-
-        # 映射到 vmc_client 的逻辑表情名（neutral/happy/angry/sad/relaxed/surprised）
-        # 旧映射写的 "joy"/"sorrow" 不在 VMCClient.EXPRESSIONS 中，会被静默落回 neutral
-        emotion_map = {
-            "neutral": "neutral",
-            "happy": "happy",
-            "joy": "happy",
-            "angry": "angry",
-            "sad": "sad",
-            "sorrow": "sad",
-            "surprised": "surprised",
-            "fun": "relaxed",
-            "relaxed": "relaxed"
-        }
-        key = str(expression).strip().lower()
-        expr = emotion_map.get(key, key if key in VMC_EXPRESSIONS else "neutral")
-        self.vmc.set_expression(expr, 1.0)
-        self._push_avatar({"type": "expression", "name": expr, "weight": 1.0})
-        print(f"✅ [DEBUG] 已发送 VMC 表情: {expr}")
-
-        async def resume_blink():
-            await asyncio.sleep(0.8)
-            self._blink_paused = False
-
         try:
-            loop = asyncio.get_event_loop()
-            if loop.is_running():
-                loop.create_task(resume_blink())
-            else:
-                asyncio.run(resume_blink())
-        except:
-            self._blink_paused = False
+            intensity = max(0.0, min(1.0, float(intensity)))
+        except (TypeError, ValueError):
+            intensity = 1.0
+        cfg = getattr(self, "expression_config", {}) or {}
+        if self.vmc is not None:
+            self.vmc.set_expression(expr, intensity)
+        self._push_avatar({"type": "expression", "name": expr, "weight": intensity,
+                           "hold": float(cfg.get("hold", 4.0)), "tail": float(cfg.get("tail", 1.5))})
+        logger.debug(f"[表情] {expr} @ {intensity:.2f}")
+
+    def _vmc_set_expression(self, expression: str, context: str = ""):
+        """兼容旧调用"""
+        self._apply_expression(expression, 1.0)
+
+    async def _speak_with_expressions(self, raw_reply: str, first_in_reply: bool = True):
+        """
+        把（带 {{expr}} 标签的）回复按表情切段：
+        - 开了 TTS：每段和它的表情一起进 TTS 队列，开始念这一段时才切表情，表情与语音同步；
+        - 没开 TTS：立即切到第一段的表情。
+        没有标签时用关键词打分兜底；整条回复的第一段若识别不出情绪则回到 neutral，
+        后续段识别不出就保持当前表情。
+        """
+        segments, has_tags = exprmod.split_by_expression(raw_reply)
+        if not segments:
+            return
+        if not has_tags or segments[0].expression is None:
+            emo, inten = exprmod.detect(" ".join(sg.text for sg in segments) if not has_tags else segments[0].text)
+            if emo:
+                segments[0].expression, segments[0].intensity = emo, inten
+            elif first_in_reply:
+                segments[0].expression, segments[0].intensity = "neutral", 1.0
+        tts_on = bool(self.tts and self.tts.enabled)
+        applied = False
+        for seg in segments:
+            if tts_on:
+                if seg.text.strip():
+                    await self.enqueue_tts(seg.text, seg.expression, seg.intensity)
+                elif seg.expression:
+                    await self.enqueue_tts("", seg.expression, seg.intensity)
+            elif seg.expression and not applied:
+                self._apply_expression(seg.expression, seg.intensity)
+                applied = True
 
     def _vmc_set_blink(self, value: float = 1.0):
         if self.vmc is not None:
@@ -517,13 +537,10 @@ class AgentManager:
         """解析 AI 回复中的指令并执行，返回 (清理后的文本, 是否包含显式表情指令)"""
         print(f"🔍 [DEBUG] _parse_ai_commands 被调用，原始文本: {text[:50]}...")
         
-        # 解析表情指令 {{expr:xxx}}
-        expr_pattern = r'{{expr:([^}]+)}}'
-        expr_matches = re.findall(expr_pattern, text)
-        for expr in expr_matches:
-            print(f"😊 [DEBUG] 解析到表情指令: {expr}")
-            self._vmc_set_expression(expr.strip(), text)
-        text = re.sub(expr_pattern, '', text)
+        # 表情标签 {{expr:xxx}} 不在这里立即执行（那样多个标签会同一瞬间被依次覆盖，只剩最后一个），
+        # 而是由 _speak_with_expressions 按段落和语音同步切换；这里只负责去掉标签
+        expr_matches = exprmod.TAG_RE.findall(text)
+        text = exprmod.TAG_RE.sub('', text)
         
         # 解析动画指令 {{anim:xxx}}（暂时忽略，因为 WebSocket 不通，可扩展）
         anim_pattern = r'{{anim:([^}]+)}}'
@@ -548,9 +565,19 @@ class AgentManager:
     async def _tts_worker_loop(self):
         while True:
             try:
-                text = await self.tts_queue.get()
-                if text is None:
+                item = await self.tts_queue.get()
+                if item is None:
                     break
+                if isinstance(item, tuple):
+                    text, expr, inten = item
+                else:
+                    text, expr, inten = item, None, 1.0
+                # 在这一段开始念的时候才切表情
+                if expr:
+                    self._apply_expression(expr, inten)
+                if not text or not text.strip():
+                    self.tts_queue.task_done()
+                    continue
                 logger.info(f"[TTS] 开始播放: {text[:30]}...")
                 await self._play_tts_with_energy(text)
                 logger.info(f"[TTS] 播放完成")
@@ -561,8 +588,9 @@ class AgentManager:
                 logger.error(f"[TTS] 播放异常: {e}")
                 self.tts_queue.task_done()
 
-    async def enqueue_tts(self, text: str):
-        if not text or not text.strip():
+    async def enqueue_tts(self, text: str, expression: Optional[str] = None, intensity: float = 1.0):
+        text = exprmod.strip_tags(text or "")
+        if not text.strip() and not expression:
             return
         if self.tts_queue.full():
             try:
@@ -571,7 +599,7 @@ class AgentManager:
                 logger.warning("[TTS] 队列已满，丢弃旧任务")
             except:
                 pass
-        await self.tts_queue.put(text)
+        await self.tts_queue.put((text, expression, intensity))
         self._start_tts_worker()
 
     async def _play_tts_with_energy(self, text: str) -> bool:
@@ -645,17 +673,9 @@ class AgentManager:
 
     # ---------- 情绪检测 ----------
     def _detect_emotion(self, text: str) -> str:
-        emotion_map = {
-            "happy": ["哈哈", "笑", "开心", "高兴", "耶", "好棒"],
-            "angry": ["生气", "哼", "讨厌", "可恶", "烦", "气"],
-            "sad": ["哭", "呜呜", "难过", "伤心", "可惜"],
-            "surprised": ["哇", "天哪", "真的吗", "吓", "居然"]
-        }
-        for em, keywords in emotion_map.items():
-            for kw in keywords:
-                if kw in text:
-                    return em
-        return "neutral"
+        """兼容旧调用：关键词打分识别，识别不出返回 neutral"""
+        emo, _ = exprmod.detect(text)
+        return emo or "neutral"
 
     # ---------- 流式处理 ----------
     async def process_message_stream(self, user_message: str, user_id: str = "",
@@ -694,27 +714,34 @@ class AgentManager:
         full_reply = ""
         sentence_buffer = ""
 
+        tag_filter = exprmod.StreamTagFilter()
+        first_sentence = True
         try:
             async for chunk in main_backend.chat_stream(user_message):
                 full_reply += chunk
                 sentence_buffer += chunk
-                yield chunk
+                # 用户（以及 B 站弹幕）看到的文字去掉 {{expr}}/{{anim}} 标签
+                visible = tag_filter.feed(chunk)
+                if visible:
+                    yield visible
 
                 if any(p in chunk for p in ["。", "！", "？", "?", "!", "\n"]):
-                    if sentence_buffer.strip():
-                        await self.enqueue_tts(sentence_buffer)
+                    # 标签还没收完整时先不切句，避免把半个标签送进 TTS 念出来
+                    open_i = sentence_buffer.rfind("{{")
+                    if sentence_buffer.strip() and (open_i < 0 or "}}" in sentence_buffer[open_i:]):
+                        await self._speak_with_expressions(sentence_buffer, first_in_reply=first_sentence)
+                        first_sentence = False
                         sentence_buffer = ""
 
+            rest = tag_filter.flush()
+            if rest:
+                yield rest
             if sentence_buffer.strip():
-                await self.enqueue_tts(sentence_buffer)
+                await self._speak_with_expressions(sentence_buffer, first_in_reply=first_sentence)
 
-            # 解析并执行表情/动画指令
-            full_reply, has_expr = self._parse_ai_commands(full_reply)
-
-            # 情绪检测仅在 AI 未显式指定表情时作为兜底
-            if not has_expr:
-                expr = self._detect_emotion(full_reply)
-                self._vmc_set_expression(expr, full_reply)
+            # 执行动画指令并去掉所有标签
+            full_reply, _ = self._parse_ai_commands(full_reply)
+            full_reply = exprmod.strip_tags(full_reply)
 
             log_messages.append({"role": "bot", "content": full_reply})
 
@@ -801,20 +828,19 @@ class AgentManager:
             if self.content_filter and not self.content_filter.check(reply):
                 reply = "（内容被拦截）大小姐觉得这个话题不太合适喵~"
 
-            # 解析并执行表情/动画指令
-            reply, has_expr = self._parse_ai_commands(reply)
+            raw_reply = reply
+            # 执行动画指令并去掉标签（表情标签留给下面按段处理）
+            reply, _ = self._parse_ai_commands(reply)
+            reply = exprmod.strip_tags(reply)
 
-            # 使用虚拟形象系统（如果已初始化）
             if self.avatar is not None:
-                # 由子 AI 回复时，让虚拟形象根据回复内容自动驱动
                 await self._drive_avatar_with_reply(reply, user_message)
-            elif not has_expr and self.vmc is not None:
-                # 降级到旧 VMC 系统
-                expr = self._detect_emotion(reply)
-                self._vmc_set_expression(expr, reply)
-
-            if self.tts and self.tts.enabled and reply:
-                await self.enqueue_tts(reply)
+                if self.tts and self.tts.enabled and reply:
+                    await self.enqueue_tts(reply)
+            else:
+                # 旧版只有 vmc 不为空时才做情绪兜底，只开网页 VRM 时表情永远不变；
+                # 且表情在文字生成完就切换，比语音早好几秒
+                await self._speak_with_expressions(raw_reply)
 
         finally:
             self._speaking = False

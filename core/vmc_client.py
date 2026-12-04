@@ -56,7 +56,8 @@ EXPRESSIONS: Dict[str, List[str]] = {
     "angry":     ["angry", "Angry", "mad", "Mad"],
     "sad":       ["sad", "Sad", "Sorrow", "sorrow", "cry", "Cry"],
     "surprised": ["surprised", "Surprised", "shock", "Shock", "wow", "Wow"],
-    "relaxed":   ["relaxed", "Relaxed", "Fun", "fun", "放松", "开心"],
+    # 注意：旧版这里还有 "开心"，在 all 模式下会把"放松"发到模型的"开心"形态键上
+    "relaxed":   ["relaxed", "Relaxed", "Fun", "fun", "放松"],
 
     # 扩展表情
     "excited":   ["excited", "Excited", "兴奋", "激动"],
@@ -388,6 +389,10 @@ class EnhancedVMCClient:
         send_bones: bool = False,
         expression_hold: float = 4.0,
         gesture_overrides: Optional[dict] = None,
+        expression_names: Optional[dict] = None,
+        expression_weights: Optional[dict] = None,
+        talking_expression_scale: float = 0.7,
+        expression_tail: float = 1.5,
     ):
         self.ip = ip
         self.port = int(port)
@@ -399,6 +404,22 @@ class EnhancedVMCClient:
         self.blendshape_style = (blendshape_style or "vrm0").lower()
         self.send_bones = bool(send_bones)
         self.expression_hold = float(expression_hold)
+        # 说话结束后表情再保持多久才回落（旧版从"设置时刻"起算 3~4 秒，长句说到一半表情就没了）
+        self.expression_tail = float(expression_tail)
+        # 说话时把表情压到这个比例：VRM0 的 Joy/Angry 等预设大多带嘴型，和 A/I/U/E/O 叠加会把嘴拉坏
+        self.talking_expression_scale = clamp(float(talking_expression_scale), 0.0, 1.0)
+        # 逻辑名 → 模型里的实际形态键名（可为列表），例如 {surprised: "Surprised"} 或 {happy: ["Joy", "Smile"]}
+        self.expression_names: Dict[str, List[str]] = {}
+        for k, v in (expression_names or {}).items():
+            names = [v] if isinstance(v, str) else [str(x) for x in (v or [])]
+            self.expression_names[str(k)] = names
+        # 每个表情的强度上限，例如 {angry: 0.7}
+        self.expression_weights: Dict[str, float] = {}
+        for k, v in (expression_weights or {}).items():
+            try:
+                self.expression_weights[str(k)] = clamp(float(v), 0.0, 1.0)
+            except (TypeError, ValueError):
+                pass
 
         self.gestures = {k: dict(v) for k, v in GESTURES.items()}
         for name, bones in (gesture_overrides or {}).items():
@@ -425,6 +446,8 @@ class EnhancedVMCClient:
         self._vis_value: Dict[str, float] = {k: 0.0 for k in VISEMES}
         self._vis_last_update = 0.0
         self._talking = False
+        self._last_talk_time = 0.0
+        self._talk_mix = 0.0
 
         self.blink_state = BlinkState()
         self.blink_state.next_blink_time = time.time() + random.uniform(1.0, 3.0)
@@ -483,9 +506,12 @@ class EnhancedVMCClient:
 
     def _update(self, delta: float, now: float) -> Dict[str, float]:
         # --- 表情：到时间后自动回到中性；所有表情交叉淡入淡出 ---
-        if (self._expr_name != "neutral" and self.expression_hold > 0
-                and now - self._expr_set_time > self.expression_hold):
-            self._set_expression_target("neutral", 1.0)
+        # 回落时机：max(设置后 hold 秒, 说话结束后 tail 秒)，说话期间不会回落
+        if self._expr_name != "neutral" and self.expression_hold > 0:
+            deadline = max(self._expr_set_time + self.expression_hold, self._last_talk_time + self.expression_tail)
+            if now > deadline:
+                self._set_expression_target("neutral", 1.0)
+                self._expr_speed = 3.0   # 回落比切换慢一些，更自然
         for k in self._expr_value:
             self._expr_value[k] = self._approach(self._expr_value[k], self._expr_target[k], self._expr_speed, delta)
 
@@ -498,6 +524,11 @@ class EnhancedVMCClient:
             rate = 35.0 if tgt > self._vis_value[k] else 18.0  # 快开慢合
             self._vis_value[k] = self._approach(self._vis_value[k], tgt, rate, delta)
         self._talking = any(v > 0.02 for v in self._vis_value.values())
+        if self._talking or now - self._vis_last_update < 0.3 and any(self._vis_target.values()):
+            self._last_talk_time = now
+        # 说话状态做平滑，避免表情强度随每个音节跳变
+        talking_now = now - self._last_talk_time < 0.35
+        self._talk_mix = self._approach(self._talk_mix, 1.0 if talking_now else 0.0, 4.0, delta)
 
         # --- 眨眼 ---
         blink = 0.0
@@ -510,8 +541,9 @@ class EnhancedVMCClient:
         blink *= max(0.0, 1.0 - eye_closing)
 
         out: Dict[str, float] = {}
+        expr_scale = 1.0 - (1.0 - self.talking_expression_scale) * self._talk_mix
         for k, v in self._expr_value.items():
-            out[k] = v
+            out[k] = v * expr_scale
         for k, v in self._vis_value.items():
             out[k] = v
         out["blink"] = blink
@@ -579,6 +611,8 @@ class EnhancedVMCClient:
     # ============= 发送 =============
 
     def _output_names(self, logical: str) -> List[str]:
+        if logical in self.expression_names:
+            return self.expression_names[logical]
         if self.blendshape_style == "all":
             group = EXPRESSIONS.get(logical) or VISEMES.get(logical) or BLINKS.get(logical)
             return list(group) if group else [logical]
@@ -620,13 +654,15 @@ class EnhancedVMCClient:
     # ============= 公开接口 =============
 
     def _set_expression_target(self, emotion: str, intensity: float):
+        # 先把所有表情目标清零再设新目标：连续切换时旧表情一定会淡出，不会叠加
         for k in self._expr_target:
             self._expr_target[k] = 0.0
         if emotion != "neutral":
-            self._expr_target[emotion] = clamp(intensity, 0.0, 1.0)
+            cap = self.expression_weights.get(emotion, 1.0)
+            self._expr_target[emotion] = clamp(intensity, 0.0, 1.0) * cap
         self._expr_name = emotion
 
-    def set_expression(self, emotion: str, intensity: float = 1.0, transition: float = 0.3):
+    def set_expression(self, emotion: str, intensity: float = 1.0, transition: float = 0.25):
         if isinstance(emotion, EmotionType):
             emotion = emotion.value
         emotion = str(emotion)
@@ -759,6 +795,10 @@ class VMCClient:
             enable_breathing=c.get("breathing", True),
             expression_hold=c.get("expression_hold", 4.0),
             gesture_overrides=c.get("gesture_overrides"),
+            expression_names=c.get("expression_names"),
+            expression_weights=c.get("expression_weights"),
+            talking_expression_scale=c.get("talking_expression_scale", 0.7),
+            expression_tail=c.get("expression_tail", 1.5),
         )
 
     @property

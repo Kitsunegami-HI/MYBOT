@@ -110,7 +110,18 @@ const EXPRS = ['happy', 'angry', 'sad', 'relaxed', 'surprised'];
 const exprTarget = { happy: 0, angry: 0, sad: 0, relaxed: 0, surprised: 0 };
 const exprValue = { happy: 0, angry: 0, sad: 0, relaxed: 0, surprised: 0 };
 let exprSetAt = 0;
-const EXPR_HOLD = 4.0;
+let exprHold = 4.0, exprTail = 1.5;   // 由服务端随 expression 消息下发
+let lastTalkAt = -10, talkMix = 0;
+const TALK_EXPR_SCALE = CFG.talkingExpressionScale ?? 0.7;
+// 逻辑表情名 → 模型里实际的表情名（加载模型后解析）。VRM0 模型的"惊讶"通常是自定义的 "Surprised"，
+// 旧版直接 setValue('surprised') 在这类模型上没有任何效果
+const exprResolved = {};
+const EXPR_CANDIDATES = {
+  happy: ['happy', 'joy', 'smile'], angry: ['angry', 'mad'], sad: ['sad', 'sorrow'],
+  relaxed: ['relaxed', 'fun'], surprised: ['surprised', 'surprise', 'shock', 'odoroki', 'びっくり', '惊讶'],
+  aa: ['aa', 'a'], ih: ['ih', 'i'], ou: ['ou', 'u'], ee: ['ee', 'e'], oh: ['oh', 'o'],
+  blink: ['blink'], blinkLeft: ['blinkleft', 'blink_l'], blinkRight: ['blinkright', 'blink_r'],
+};
 const EXPR_FALLBACK = { joy: ['happy', 1], fun: ['relaxed', 1], sorrow: ['sad', 1], excited: ['happy', 1],
   confused: ['surprised', .5], disgusted: ['angry', .6], fearful: ['surprised', .8], embarrassed: ['happy', .6],
   proud: ['happy', .7], sleepy: ['relaxed', .8], playful: ['happy', .8], love: ['happy', 1], determined: ['angry', .4] };
@@ -149,8 +160,26 @@ async function loadModel() {
     if (e.action === currentAction && currentAnimId !== CFG.idle) playAnimation(CFG.idle);
   });
   const names = v.expressionManager ? v.expressionManager.expressions.map((e) => e.expressionName) : [];
+  const lower = new Map(names.map((n) => [n.toLowerCase(), n]));
+  const overrides = CFG.expressionNames || {};
+  for (const [logical, cands] of Object.entries(EXPR_CANDIDATES)) {
+    const want = overrides[logical] ? [String(overrides[logical]).toLowerCase()] : cands;
+    exprResolved[logical] = want.map((c) => lower.get(c)).find(Boolean) || null;
+  }
+  const lacking = EXPRS.filter((k) => !exprResolved[k]);
+  if (lacking.length) console.warn('模型没有这些表情，将被忽略：', lacking, '可在 vrm.expression_names 中指定模型里的名字');
+  // VRM1 模型的表情可设置 overrideMouth/overrideBlink = block：表情生效时口型被完全屏蔽，
+  // 于是"开心着说话"时嘴不动。这里把 block 放宽成 blend（按表情强度削弱口型），并配合说话时压低表情强度
+  if (v.expressionManager && CFG.relaxOverrides !== false) {
+    for (const e of v.expressionManager.expressions) {
+      if (EXPRS.some((k) => exprResolved[k] === e.expressionName) && e.overrideMouth === 'block') {
+        e.overrideMouth = 'blend';
+        console.info('表情', e.expressionName, '的 overrideMouth 由 block 改为 blend');
+      }
+    }
+  }
   setStatus(`模型已加载（VRM${v.meta?.metaVersion === '0' ? '0' : '1'}），表情：${names.join(', ') || '无'}`);
-  const missing = VISEMES.filter((n) => !names.includes(n));
+  const missing = VISEMES.filter((n) => !exprResolved[n]);
   if (missing.length) console.warn('模型缺少口型表情：', missing, '——口型会不完整，请在 VRM 编辑器里补齐 A/I/U/E/O');
 }
 
@@ -228,13 +257,19 @@ function proceduralIdle(t) {
 }
 
 // ---------- 表情 ----------
-function setExpression(name, weight = 1) {
+function setExpression(name, weight = 1, hold, tail) {
   name = String(name || 'neutral').toLowerCase();
   if (EXPR_FALLBACK[name]) { weight *= EXPR_FALLBACK[name][1]; name = EXPR_FALLBACK[name][0]; }
+  if (name !== 'neutral' && !EXPRS.includes(name)) return;          // 不认识的名字：保持当前表情
+  if (name !== 'neutral' && !exprResolved[name]) return;            // 模型没有这个表情：别把当前表情清掉
+  // 先全部清零再设新目标：连续切换时旧表情一定淡出，不会叠加
   for (const k of EXPRS) exprTarget[k] = 0;
-  if (EXPRS.includes(name)) exprTarget[name] = Math.max(0, Math.min(1, weight));
+  if (name !== 'neutral') exprTarget[name] = Math.max(0, Math.min(1, +weight || 0));
+  if (Number.isFinite(+hold)) exprHold = +hold;
+  if (Number.isFinite(+tail)) exprTail = +tail;
   exprSetAt = performance.now() / 1000;
 }
+const setExpr = (em, logical, value) => { const n = exprResolved[logical]; if (n) em.setValue(n, value); };
 
 const approach = (cur, tgt, rate, dt) => cur + (tgt - cur) * (1 - Math.exp(-rate * dt));
 
@@ -242,17 +277,26 @@ function updateFace(dt) {
   const em = vrm.expressionManager;
   if (!em) return;
   const now = performance.now() / 1000;
-  if (now - exprSetAt > EXPR_HOLD) for (const k of EXPRS) exprTarget[k] = 0;
-  for (const k of EXPRS) {
-    exprValue[k] = approach(exprValue[k], exprTarget[k], 6, dt);
-    em.setValue(k, mocapExpr[k] ?? exprValue[k]);
-  }
   // 口型：快开慢合；0.3 秒没收到数据自动闭嘴
   if (now - visLastUpdate > 0.3) for (const k of VISEMES) visTarget[k] = 0;
+  let talking = false;
   for (const k of VISEMES) {
     const tgt = visTarget[k];
     visValue[k] = approach(visValue[k], tgt, tgt > visValue[k] ? 35 : 18, dt);
-    em.setValue(k, mocapExpr[k] ?? visValue[k]);
+    if (visValue[k] > 0.02) talking = true;
+    setExpr(em, k, mocapExpr[k] ?? visValue[k]);
+  }
+  if (talking) lastTalkAt = now;
+  talkMix = approach(talkMix, now - lastTalkAt < 0.35 ? 1 : 0, 4, dt);
+  // 回落：max(设置后 hold 秒, 说话结束后 tail 秒)；说话期间不回落（旧版固定 4 秒，长句说到一半表情就没了）
+  if (exprHold > 0 && now > Math.max(exprSetAt + exprHold, lastTalkAt + exprTail)) {
+    for (const k of EXPRS) exprTarget[k] = 0;
+  }
+  const scale = 1 - (1 - TALK_EXPR_SCALE) * talkMix;   // 说话时表情压低，避免和口型叠加把嘴拉坏
+  for (const k of EXPRS) {
+    const rate = exprTarget[k] > exprValue[k] ? 7 : 4;  // 切入快、淡出慢
+    exprValue[k] = approach(exprValue[k], exprTarget[k], rate, dt);
+    setExpr(em, k, mocapExpr[k] ?? exprValue[k] * scale);
   }
   // 眨眼：快闭慢睁；笑眼时削弱，避免眼皮穿模
   let blink = 0;
@@ -264,8 +308,8 @@ function updateFace(dt) {
     if (blinkPhase >= 1) { blinkPhase = -1; nextBlink = Math.random() < 0.12 ? 0.2 : 2 + Math.random() * 3.5; }
   }
   blink *= 1 - Math.max(exprValue.happy, exprValue.relaxed);
-  em.setValue('blink', mocapExpr.blink ?? blink);
-  for (const k of ['blinkLeft', 'blinkRight']) if (mocapExpr[k] !== undefined) em.setValue(k, mocapExpr[k]);
+  setExpr(em, 'blink', mocapExpr.blink ?? blink);
+  for (const k of ['blinkLeft', 'blinkRight']) if (mocapExpr[k] !== undefined) setExpr(em, k, mocapExpr[k]);
 }
 
 // ---------- VMC / 服务端消息 ----------
@@ -279,7 +323,7 @@ function onMessage(data) {
       visLastUpdate = performance.now() / 1000;
       break;
     }
-    case 'expression': setExpression(data.name, data.weight ?? 1); break;
+    case 'expression': setExpression(data.name, data.weight ?? 1, data.hold, data.tail); break;
     case 'animation': playAnimation(data.name); break;
     case 'bone': {
       // VMC 骨骼名是 Unity HumanBodyBones（首字母大写），three-vrm 用小驼峰
