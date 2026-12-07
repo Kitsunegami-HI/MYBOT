@@ -14,8 +14,10 @@ from core.event import (
 
 logger = logging.getLogger(__name__)
 
-# 匹配一个 @ 的 CQ 码，例如 [CQ:at,qq=123456] 或 [CQ:at,qq=123456,name=xxx]
-AT_CQ_RE = re.compile(r"\[CQ:at,qq=([^,\]]+)[^\]]*\]")
+
+def _at_cq_pattern(self_id: str) -> "re.Pattern":
+    """只匹配 @ 机器人自己的 CQ 码：[CQ:at,qq=<self_id>] 或 [CQ:at,qq=<self_id>,name=xxx]，QQ 号整段匹配。"""
+    return re.compile(rf"\[CQ:at,qq={re.escape(self_id)}(?:,[^\]]*)?\]")
 
 
 class OneBotAdapter(Adapter):
@@ -23,7 +25,6 @@ class OneBotAdapter(Adapter):
         super().__init__(platform_name="onebot")
         self.ws_url = ws_url
         self.ws = None
-        self.self_id = ""          # 机器人自己的 QQ 号，从 OneBot 事件的 self_id 字段获得
 
     async def start(self):
         print(f"[OneBot] 连接 {self.ws_url} ...")
@@ -63,8 +64,6 @@ class OneBotAdapter(Adapter):
                 await asyncio.sleep(30)
 
     def _build_event(self, data: dict) -> Optional[BaseEvent]:
-        if data.get("self_id"):
-            self.self_id = str(data["self_id"])
         if data.get("post_type") != "message":
             return None
 
@@ -87,18 +86,10 @@ class OneBotAdapter(Adapter):
             )
         elif msg_type == "group":
             group_id = str(data.get("group_id", ""))
-            # 旧写法 "[CQ:at,qq=" in raw_msg 会把 @任何成员 都当成 @机器人。
-            # 现在只认 @ 的 QQ 号等于机器人自己（self_id）的情况，并把这段 @ 从文本里去掉再交给插件/AI
-            bot_id = str(data.get("self_id") or self.self_id or "")
-            at_bot = False
-
-            def _strip_at_bot(m):
-                nonlocal at_bot
-                if bot_id and m.group(1).strip() == bot_id:
-                    at_bot = True
-                    return ""
-                return m.group(0)
-            raw_msg = AT_CQ_RE.sub(_strip_at_bot, raw_msg).strip()
+            at_bot = self._is_at_bot(data, raw_msg)
+            if at_bot:
+                # 把 @机器人 这段从文本里去掉，插件 / 命令 / AI 拿到的是纯内容（如 "/help"）
+                raw_msg = _at_cq_pattern(str(data.get("self_id"))).sub("", raw_msg).strip()
             return GroupMessageEvent(
                 type=EventType.MESSAGE_GROUP,
                 platform=self.platform_name,
@@ -111,6 +102,28 @@ class OneBotAdapter(Adapter):
                 adapter=self
             )
         return None
+
+    @staticmethod
+    def _is_at_bot(data: dict, raw_message: str) -> bool:
+        """群消息是否 @ 了机器人自己。
+
+        - 只认 QQ 号与本条事件的 self_id 完全相等的 @，@其他成员 / @全体成员 都不算；
+        - 有结构化消息段（message 为数组）时以消息段为准，文本里形似 CQ 码的内容不算；
+        - 只有字符串格式的消息才回退到 raw_message 里的 CQ 码匹配。
+        """
+        self_id = str(data.get("self_id") or "")
+        if not self_id:
+            return False
+        segments = data.get("message")
+        if isinstance(segments, list):
+            return any(
+                isinstance(segment, dict)
+                and segment.get("type") == "at"
+                and isinstance(segment.get("data"), dict)
+                and str(segment["data"].get("qq", "")) == self_id
+                for segment in segments
+            )
+        return bool(_at_cq_pattern(self_id).search(raw_message or ""))
 
     async def send_message(self, target: str, message: str):
         if target.startswith("private_"):

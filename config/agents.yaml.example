@@ -1,15 +1,17 @@
 # ==========================================================
-# MyBot 主配置示例：复制为 config/agents.yaml 后按需修改
+# MyBot 主配置示例
+# 首次启动时会自动复制为 config/agents.yaml（已有配置不会被覆盖），也可以手动复制：
 #   cp config/agents.yaml.example config/agents.yaml
 # 密钥建议写在 config/.env（MYBOT_LLM_API_KEY=...），不要提交到仓库。
+# 模板默认只启用本机控制台和 Web 管理界面；QQ、B 站、Minecraft、语音、虚拟形象按需开启。
 # 大多数项也可以在 Web 控制台里修改，保存时只会合并改动的部分。
 # ==========================================================
 
 # ---------- 大模型 ----------
 llm_provider: deepseek          # deepseek | openai | qwen | custom
 llm_api_key: ""                 # 留空则读取环境变量 MYBOT_LLM_API_KEY
-llm_main_model: deepseek-chat
-llm_sub_model: deepseek-chat
+llm_main_model: deepseek-chat   # 主 AI：聊天与对话表达
+llm_sub_model: deepseek-chat    # 子 AI：工作模式规划、执行与复核
 llm_custom_api_base: ""         # llm_provider: custom 时填写
 
 main_persona: |
@@ -30,11 +32,23 @@ permissions:
   blacklist_users: []
 
 adapters:
-  onebot_ws_url: ws://127.0.0.1:3001
+  onebot_ws_url: ""             # 使用 QQ 时填写，例如 ws://127.0.0.1:3001
 
 web:
   host: 127.0.0.1               # 局域网访问改成 0.0.0.0（不要映射到公网）
   port: 8000
+
+# ---------- 知识库检索（可选） ----------
+embedding:
+  api_base: ""
+  api_key: ""
+  model: ""
+
+rerank:
+  api_base: ""
+  api_key: ""
+  model: ""
+  local_url: ""
 
 # ---------- 语音 ----------
 tts:
@@ -45,6 +59,9 @@ tts:
 
 stt:
   enabled: false
+  api_base: https://api.openai.com/v1
+  api_key: ""
+  model: whisper-1
 
 content_filter:
   enabled: false
@@ -55,14 +72,26 @@ content_filter:
 # 完整参数和说明见 config/avatar_config.yaml 与 docs/AVATAR_CONFIG.md。
 # 这里写的同名项会覆盖 avatar_config.yaml，常用的是下面几项：
 vmc:
-  enabled: true
+  enabled: false                # 使用 Warudo 时改成 true
   ip: 127.0.0.1
   port: 39539
+  relay_port: 39540             # 网页 VRM 预览的动捕中继端口，需与 Warudo 端口错开
   # blendshape_style: vrm1      # Warudo 里嘴不动时试试
   # expression_names: {surprised: Surprised}
 
 lipsync:
   audio_latency: 0.06
+
+avatar:                         # VMC 虚拟形象驱动（手势 / 情绪），首条回复时才初始化
+  enabled: false
+  vmc_ip: 127.0.0.1
+  vmc_port: 39539
+  enable_idle: true
+  enable_breathing: true
+  enable_blink: true
+  enable_saccade: true
+  enable_lip_sync: true
+  enable_emotion: true
 
 vrm:
   enabled: false                # 开启后 OBS 添加浏览器源 http://127.0.0.1:8000/vrm
@@ -74,6 +103,8 @@ vrm:
 # ---------- 直播 / Minecraft ----------
 live:
   enabled: false
+  topic: "今天和大家随便聊聊~"
+  sister_name: "小莓"
 bilibili_live:
   room_id: 0                    # 填直播间号且填了 cookie 才会启用
   cookie: ""                    # 含 SESSDATA，等同登录态，切勿外传
@@ -84,3 +115,14 @@ minecraft:
   port: 25565
   username: MyBot_AI
   proactive: false
+  proactive_interval: 30
+
+# ---------- 工具 / 工作模式 ----------
+tools:
+  weather_api_key: ""
+
+# 仅工作模式入口使用 harness；普通聊天仍使用现有流程。
+work_mode:
+  enabled: true
+  max_rounds: 8
+  max_seconds: 180
