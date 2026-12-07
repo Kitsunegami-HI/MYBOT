@@ -342,10 +342,20 @@ def play_animation(animation_id: str) -> str:
         except Exception as e:
             print(f"[动画] 请求失败: {e}")
 
+    note = ""
+    try:
+        from core.web_server import _animation_table
+        entry = _animation_table().get(animation_id)
+        if entry is None:
+            return f"没有名为 {animation_id} 的动作，可用：{', '.join(_animation_table().keys())}"
+        if entry.get("procedural"):
+            note = "（动作文件缺失，用简化动作代替）"
+    except Exception:
+        pass
     try:
         loop = asyncio.get_running_loop()
         loop.create_task(_send())
-        return f"正在切换到动画: {animation_id}"
+        return f"正在切换到动画: {animation_id}{note}"
     except RuntimeError:
         asyncio.run(_send())
         return f"已切换到动画: {animation_id}"
