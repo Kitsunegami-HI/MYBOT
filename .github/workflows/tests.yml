@@ -1,0 +1,61 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unittest:
+    name: unittest (Python 3.11)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          # README declares Python 3.9+; 3.11 is the version used in development.
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          if [ -f requirements.txt ]; then
+            pip install -r requirements.txt
+          fi
+          # Test-only: FastAPI's TestClient (used by tests/test_workflow.py WorkAPITests) needs httpx
+          pip install httpx
+
+      - name: Run tests
+        env:
+          PYTHONUNBUFFERED: "1"
+        run: |
+          set -o pipefail
+          if [ ! -d tests ]; then
+            echo "::warning::No tests/ directory found; skipping unit tests."
+            echo "No \`tests/\` directory found, unit tests skipped." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          status=0
+          python -m unittest discover -s tests -v 2>&1 | tee unittest.log || status=$?
+          {
+            if [ "$status" -eq 0 ]; then echo "### ✅ Unit tests passed"; else echo "### ❌ Unit tests failed"; fi
+            echo
+            echo '```'
+            tail -n 60 unittest.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
