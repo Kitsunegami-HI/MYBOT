@@ -282,7 +282,7 @@ for (const [v, [f1, f2]] of Object.entries(L.VOWEL_FORMANTS)) {
   const db = new Float32Array(n / 2);
   for (let i = 0; i < db.length; i++) {
     const f = i * sr / n;
-    const p = Math.exp(-((f - f1) / 90) ** 2) + 0.6 * Math.exp(-((f - f2) / 120) ** 2) + 1e-4;
+    const p = Math.exp(-(((f - f1) / 90) ** 2)) + 0.6 * Math.exp(-(((f - f2) / 120) ** 2)) + 1e-4;
     db[i] = 10 * Math.log10(p);
   }
   const w = L.estimateVowels(db, sr, n, {}).weights;
