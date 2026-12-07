@@ -18,6 +18,7 @@ from typing import Optional
 import pygame
 
 from .ai_backend import AIBackend
+from .bootstrap import ensure_config
 from .tools import TOOLS_META, TOOL_MAP
 from .knowledge import KnowledgeBase
 from .affection import AffectionManager
@@ -96,6 +97,7 @@ def get_provider_config(config: dict) -> tuple:
 class AgentManager:
     def __init__(self, config_path: str = "config/agents.yaml"):
         self.config_path = config_path
+        ensure_config(config_path)
         self.main_ai = None
         self.sub_ai = None
         self.behavior_config = {}
@@ -117,6 +119,8 @@ class AgentManager:
         self.permissions_config = {}
         self.vmc = None
         self.avatar = None  # 新增：虚拟形象
+        self._avatar_started = False
+        self._avatar_lock = asyncio.Lock()
 
         # 自然动画标志
         self._anim_task_blink = None
@@ -837,6 +841,10 @@ class AgentManager:
             full_reply, _ = self._parse_ai_commands(full_reply)
             full_reply = exprmod.strip_tags(full_reply)
 
+            # 已启用的虚拟形象在首条回复时延迟初始化，并按整段回复驱动表情和手势
+            if self.avatar_config is not None:
+                await self._drive_avatar_with_reply(full_reply, user_message)
+
             log_messages.append({"role": "bot", "content": full_reply})
 
         finally:
@@ -927,14 +935,11 @@ class AgentManager:
             reply, _ = self._parse_ai_commands(reply)
             reply = exprmod.strip_tags(reply)
 
-            if self.avatar is not None:
+            # 语音与表情按段同步（与流式回复同一条路径）
+            await self._speak_with_expressions(raw_reply)
+            # 已启用的虚拟形象在首条回复时延迟初始化，并按整段回复驱动手势
+            if self.avatar_config is not None:
                 await self._drive_avatar_with_reply(reply, user_message)
-                if self.tts and self.tts.enabled and reply:
-                    await self.enqueue_tts(reply)
-            else:
-                # 旧版只有 vmc 不为空时才做情绪兜底，只开网页 VRM 时表情永远不变；
-                # 且表情在文字生成完就切换，比语音早好几秒
-                await self._speak_with_expressions(raw_reply)
 
         finally:
             self._speaking = False
@@ -1051,22 +1056,28 @@ class AgentManager:
     async def _drive_avatar_with_reply(self, reply: str, user_message: str = None):
         """
         根据 AI 回复内容驱动虚拟形象
-        由子 AI 判定情绪和手势
+        根据回复文本自动驱动情绪和手势
         """
-        if not self.avatar:
+        if self.avatar_config is None:
             return
 
         try:
-            # 先启动虚拟形象（如果还没启动）
-            if not hasattr(self, '_avatar_started') or not self._avatar_started:
-                if self.avatar_config:
-                    self.avatar = VirtualAvatar(self.avatar_config)
-                else:
-                    self.avatar = VirtualAvatar()
-                await self.avatar.initialize()
-                await self.avatar.start()
-                self._avatar_started = True
-                logger.info("✅ 虚拟形象已启动")
+            # 首条回复时初始化；并发回复共享同一个实例。
+            async with self._avatar_lock:
+                if not self._avatar_started:
+                    avatar = self.avatar or VirtualAvatar(self.avatar_config)
+                    try:
+                        await avatar.initialize()
+                        await avatar.start()
+                    except Exception:
+                        try:
+                            await avatar.shutdown()
+                        except Exception:
+                            logger.exception("清理虚拟形象失败")
+                        raise
+                    self.avatar = avatar
+                    self._avatar_started = True
+                    logger.info("✅ 虚拟形象已启动")
 
             # 使用增强版说话方法，自动根据回复内容驱动表情和手势
             await self.avatar.say_with_gesture(reply)
