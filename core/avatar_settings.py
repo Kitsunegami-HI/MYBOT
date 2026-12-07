@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import copy
 import logging
+import math
 import os
 from typing import Any, Dict, Optional
 
@@ -91,6 +92,8 @@ DEFAULTS: Dict[str, Dict[str, Any]] = {
         "web_push_fps": 30.0,
         "fallback": "rhythm",                # 音频分析失败时：rhythm（按音节节奏开合）| off（不动嘴）
         "mixer_buffer": 1024,                # pygame 播放缓冲，小=延迟低，太小可能爆音
+        "web_mode": "browser",               # 网页口型：browser（浏览器 Web Audio 五元音分析）| server（用服务端算好的权重）
+        "browser_lead": 0.25,                # browser 模式下提前多久把音频发给网页（秒），给网页下载+解码留时间
     },
     "expression": {
         "prompt_hint": True,
@@ -120,6 +123,7 @@ DEFAULTS: Dict[str, Dict[str, Any]] = {
         "procedural_fallback": {             # 动作文件缺失/损坏时用哪个程序化动作代替
             "idle": "idle", "greet": "wave", "dance1": "dance", "dance2": "dance",
             "kami": "dance", "doodle": "dance", "wave": "wave", "nod": "nod", "shake": "shake",
+            "think": "think",
         },
         "expression_names": {},
         "expression_fallback": {             # 模型缺某个表情时用哪个代替 [表情, 强度]
@@ -138,6 +142,24 @@ DEFAULTS: Dict[str, Dict[str, Any]] = {
         "expression_switch_speed": 7.0,
         "expression_fade_speed": 4.0,
         "libs": {},                          # 覆盖 three.js / three-vrm 的加载地址
+        # ---- 动作标签（AI 回复里的 [wave] 等）----
+        "action_tags": {                     # 标签 → 动作 ID（动作 ID 见 animations / 内置表）
+            "wave": "wave", "nod": "nod", "shake": "shake", "greet": "greet", "think": "think",
+            "dance": "dance1", "挥手": "wave", "点头": "nod", "摇头": "shake",
+        },
+        "action_prompt_hint": True,          # 自动告诉主 AI 可用的动作标签
+        "thinking_animation": "think",       # 等 AI 回复时播放的动作 ID；留空 = 不做思考动作
+        # ---- 眨眼 / 视线 ----
+        "auto_blink": True,
+        "double_blink_chance": 0.12,         # 连眨两下的概率
+        "saccade": True,                     # 待机眼动：视线在目标附近随机小跳动
+        "saccade_interval": [0.6, 2.4],      # 眼动间隔范围（秒）
+        "saccade_range": 0.06,               # 眼动幅度（米，视线目标点的偏移）
+        "look_at_speed": 8.0,                # 视线跟随速度（越大越快）
+        "mouse_idle_return": 3.0,            # 鼠标多少秒不动后视线回到镜头（0 = 一直跟鼠标）
+        # ---- 浏览器端口型（lipsync.web_mode: browser 时生效）----
+        "browser_audio_volume": 0.0,         # 网页里播放 TTS 的音量：0 = 只分析不出声（声音由本机播放），1 = 网页出声
+        "lipsync_fft_size": 2048,            # 频谱分析窗口：1024 / 2048 / 4096，越大越准但反应略慢
     },
 }
 
@@ -162,10 +184,15 @@ RANGES = {
     ("vrm", "jaw_max_angle"): (0, 1.2), ("vrm", "blink_duration"): (0.05, 1.0),
     ("vrm", "viseme_attack_rate"): (1, 100), ("vrm", "viseme_release_rate"): (1, 100), ("vrm", "viseme_timeout"): (0.05, 5),
     ("vrm", "expression_switch_speed"): (0.5, 50), ("vrm", "expression_fade_speed"): (0.2, 50),
+    ("lipsync", "browser_lead"): (0, 2),
+    ("vrm", "double_blink_chance"): (0, 1), ("vrm", "saccade_range"): (0, 0.5),
+    ("vrm", "look_at_speed"): (0.5, 50), ("vrm", "mouse_idle_return"): (0, 600),
+    ("vrm", "browser_audio_volume"): (0, 1), ("vrm", "lipsync_fft_size"): (256, 8192),
 }
 CHOICES = {
     ("vmc", "blendshape_style"): ("vrm0", "vrm1", "all"),
     ("lipsync", "fallback"): ("rhythm", "off"),
+    ("lipsync", "web_mode"): ("browser", "server"),
     ("vrm", "look_at"): ("auto", "camera", "mouse", "none"),
 }
 
@@ -215,7 +242,7 @@ def _coerce(section: str, key: str, value: Any, default: Any) -> Any:
             v = [float(x) for x in value]
             if len(v) != len(default):
                 raise ValueError("长度应为 %d" % len(default))
-            if key == "blink_interval":
+            if key in ("blink_interval", "saccade_interval"):
                 lo, hi = sorted(max(0.2, x) for x in v)
                 v = [lo, max(hi, lo + 0.1)]
         elif isinstance(default, dict):
@@ -225,11 +252,19 @@ def _coerce(section: str, key: str, value: Any, default: Any) -> Any:
                 raise ValueError("应为键值对")
             else:
                 v = value
+            if key == "action_tags":
+                v = _clean_action_tags(section, v, default)
         else:
             v = "" if value is None else str(value)
     except (TypeError, ValueError) as e:
         _warn_once("[虚拟形象配置] %s.%s=%r 无效（%s），使用默认值 %r", section, key, value, e, default)
         return copy.deepcopy(default)
+    if key == "lipsync_fft_size" and isinstance(v, int):
+        # AnalyserNode 只接受 2 的幂：取最接近的
+        p = 1 << max(8, min(13, round(math.log2(max(1, v)))))
+        if p != v:
+            _warn_once("[虚拟形象配置] %s.%s=%r 必须是 2 的幂，已改为 %r", section, key, v, p)
+        v = p
     rng = RANGES.get((section, key))
     if rng and isinstance(v, (int, float)) and not isinstance(v, bool):
         lo, hi = rng
@@ -244,6 +279,21 @@ def _coerce(section: str, key: str, value: Any, default: Any) -> Any:
     elif ch:
         v = str(v).lower()
     return v
+
+
+def _clean_action_tags(section: str, value: dict, default: dict) -> dict:
+    """动作标签表：键是标签名（不含方括号，不能有空格/方括号/花括号，最长 24 字），值是动作 ID。坏项警告后丢弃"""
+    out = {}
+    for k, v in value.items():
+        name = str(k if k is not None else "").strip().lower()
+        target = str(v if v is not None else "").strip()
+        if name and not target:
+            continue          # 值留空 / null = 删除这个标签（包括内置标签）
+        if not name or not target or len(name) > 24 or any(c in name for c in "[]{} \t\n"):
+            _warn_once("[虚拟形象配置] %s.action_tags 里的 %r: %r 无效，已忽略", section, k, v)
+            continue
+        out[name] = target
+    return out
 
 
 def load_avatar_settings(main_config: Optional[dict] = None, avatar_path: str = AVATAR_CONFIG_PATH) -> Dict[str, dict]:

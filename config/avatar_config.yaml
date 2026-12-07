@@ -54,6 +54,15 @@ lipsync:
   web_push_fps: 30.0           # 推给网页的帧率
   fallback: rhythm             # 音频分析失败时：rhythm（按音节节奏开合）| off（不动嘴）
   mixer_buffer: 1024           # 播放缓冲（越小延迟越低，出现爆音就调大到 2048）
+  # 网页 VRM 的口型来源：
+  #   browser = 每段 TTS 音频同时发给网页，网页用 Web Audio 做频谱分析，按共振峰得到 a/i/u/e/o 五个元音的权重
+  #             （参考 uLipSync / wLipSync 的思路，不用 WASM）。网页没能分析时自动退回服务端权重。
+  #   server  = 网页直接使用服务端算好的权重（旧行为）
+  #   上面的 gain / min_open / noise_floor_db / dynamic_range_db / attack / release / use_vowels /
+  #   formant_scale / vowel_sharpness / vowel_smoothing 在网页端同样生效。
+  web_mode: browser
+  browser_lead: 0.25           # browser 模式：音频提前多久发给网页（秒），给网页下载+解码留时间。
+                               #   代价是每段语音晚这么久才出声；网页嘴比声音慢就调大，0~2
 
 # ---------- 表情选择 ----------
 expression:
@@ -84,7 +93,7 @@ vrm:
   animations: {}               # 动作 ID → 文件，覆盖/追加内置表，例：
   #   greet: {file: static/vrm/greet.vrma, loop: false}
   #   sit:   {file: static/vrm/sit.vrma, loop: true}
-  procedural_fallback:         # 动作文件缺失/损坏时的替代：idle | wave | nod | shake | dance
+  procedural_fallback:         # 动作文件缺失/损坏时的替代：idle | wave | nod | shake | dance | think
     idle: idle
     greet: wave
     dance1: dance
@@ -107,3 +116,36 @@ vrm:
   expression_switch_speed: 7.0
   expression_fade_speed: 4.0
   libs: {}                     # 自定义 three.js / three-vrm 地址：three / three_addons / three_vrm / three_vrm_animation
+
+  # ---- 动作标签（参考 aituber-kit）----
+  # AI 回复里写 [wave]、[nod] 这类标签时，网页按下表找到动作 ID，再按 animations / 内置表播放对应 .vrma
+  # （没有 .vrma 文件时用 procedural_fallback 的程序化动作）。
+  # 只有表里登记的标签才算动作标签：会从语音和聊天文字里去掉；没登记的方括号文字（如 [1]）原样保留。
+  # 标签不区分大小写，可以是中文；值留空（例 挥手: ""）表示删掉这个内置标签。
+  # 想加新动作：把 xxx.vrma 放到 static/vrm/，在 animations 里登记 ID，再在这里加 标签: ID。
+  action_tags:
+    wave: wave                 # 挥手（程序化；有 .vrma 时在 animations 里把 wave 指向文件即可）
+    nod: nod                   # 点头
+    shake: shake               # 摇头
+    greet: greet               # 打招呼（static/vrm/1.vrma）
+    think: think               # 思考
+    dance: dance1              # 跳舞
+    挥手: wave
+    点头: nod
+    摇头: shake
+  action_prompt_hint: true     # 自动在主 AI 人设里说明可用的动作标签（只列英文标签）
+  thinking_animation: think    # 等 AI 回复时播放的动作 ID（回复开始后回到待机）；留空 "" = 不做思考动作
+
+  # ---- 眨眼 / 视线（参考 airi）----
+  auto_blink: true             # 网页自动眨眼（快闭慢睁；笑眼表情时自动减弱）
+  double_blink_chance: 0.12    # 连眨两下的概率 0~1
+  look_at_speed: 8.0           # 视线跟随速度（越大越快，0.5~50）
+  mouse_idle_return: 3.0       # look_at 为 mouse（调试页 auto 也是）时：鼠标停多少秒后视线回到镜头；0 = 一直跟鼠标
+  saccade: true                # 待机眼动：视线在目标附近随机小幅跳动，避免“死盯”
+  saccade_interval: [0.6, 2.4] # 眼动间隔范围（秒）
+  saccade_range: 0.06          # 眼动幅度（米，视线目标点的偏移，0~0.5）
+
+  # ---- 浏览器端口型（lipsync.web_mode: browser 时生效）----
+  browser_audio_volume: 0.0    # 网页里播放 TTS 的音量：0 = 只分析不出声（声音仍由本机播放）；
+                               #   想让 OBS 直接采集网页声音就设 1，并把本机播放静音，避免双声
+  lipsync_fft_size: 2048       # 频谱窗口：1024 / 2048 / 4096（必须是 2 的幂，填错会自动取最近的）

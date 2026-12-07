@@ -10,8 +10,8 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
-from typing import List, Optional, Tuple
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Tuple
 
 # 逻辑表情名（与 vmc_client.EXPRESSIONS 的键一致）
 BASIC = ("neutral", "happy", "angry", "sad", "relaxed", "surprised")
@@ -46,8 +46,61 @@ def normalize(name: str) -> Optional[str]:
     return SYNONYMS.get(key) or SYNONYMS.get(str(name).strip())
 
 
+# ---------- 动作标签 [wave] / [nod] ----------
+# 参考 aituber-kit：AI 在回复里写 [wave]、[nod]，前端查表播放对应 .vrma。
+# 只有登记过的标签才会被识别和去掉（[1]、[OK] 这类普通方括号文字原样保留）。
+# 登记表来自 avatar_config.yaml 的 vrm.action_tags（标签 → 动作 ID），由 set_action_tags() 更新。
+DEFAULT_ACTION_TAGS: Dict[str, str] = {
+    "wave": "wave", "nod": "nod", "shake": "shake", "greet": "greet", "think": "think",
+    "dance": "dance1", "挥手": "wave", "点头": "nod", "摇头": "shake",
+}
+ACTION_TAG_RE = re.compile(r"\[\s*([^\[\]\s{}]{1,24})\s*\]")
+_MAX_ACTION_TAG_LEN = 28          # 流式过滤时 "[" 之后最多等多少字符
+_action_tags: Dict[str, str] = dict(DEFAULT_ACTION_TAGS)
+
+
+def set_action_tags(mapping) -> Dict[str, str]:
+    """更新动作标签表（标签不区分大小写）。非法项忽略；传空/非字典则恢复默认表"""
+    global _action_tags
+    table: Dict[str, str] = {}
+    if isinstance(mapping, dict):
+        for k, v in mapping.items():
+            k = str(k or "").strip().lower()
+            v = str(v or "").strip()
+            if k and v and ACTION_TAG_RE.fullmatch("[" + k + "]"):
+                table[k] = v
+    _action_tags = table or dict(DEFAULT_ACTION_TAGS)
+    return dict(_action_tags)
+
+
+def action_tags() -> Dict[str, str]:
+    return dict(_action_tags)
+
+
+def action_for_tag(tag: str) -> Optional[str]:
+    """[wave] / wave → 动作 ID；没登记返回 None"""
+    m = ACTION_TAG_RE.fullmatch(str(tag or "").strip())
+    name = m.group(1) if m else str(tag or "").strip()
+    return _action_tags.get(name.lower())
+
+
+def find_actions(text: str) -> List[str]:
+    """按出现顺序返回文本里已登记动作标签对应的动作 ID"""
+    out = []
+    for m in ACTION_TAG_RE.finditer(text or ""):
+        a = _action_tags.get(m.group(1).lower())
+        if a:
+            out.append(a)
+    return out
+
+
+def _strip_action_tags(text: str) -> str:
+    return ACTION_TAG_RE.sub(lambda m: "" if m.group(1).lower() in _action_tags else m.group(0), text or "")
+
+
 def strip_tags(text: str) -> str:
-    return ANY_TAG_RE.sub("", text or "")
+    """去掉 {{expr}} / {{anim}} 和已登记的 [动作] 标签：这些都不能被念出来、不能出现在聊天文字里"""
+    return _strip_action_tags(ANY_TAG_RE.sub("", text or ""))
 
 
 @dataclass
@@ -55,44 +108,73 @@ class Segment:
     text: str                     # 已去掉标签的文本
     expression: Optional[str]     # 该段开始时要切换到的表情（None 表示保持）
     intensity: float = 1.0
+    actions: List[str] = field(default_factory=list)   # 该段开始时要播放的动作 ID（来自 [wave] 等标签）
 
 
 def split_by_expression(text: str, default_intensity: float = 1.0) -> Tuple[List[Segment], bool]:
     """
-    按 {{expr}} 标签把回复切成若干段：每段从标签处开始使用该表情。
-    返回 (段列表, 是否有显式标签)。没有标签时返回一个 expression=None 的整段。
+    按 {{expr}} 表情标签和 [wave] 动作标签把回复切成若干段：
+    - 表情标签：该段从标签处开始使用该表情；
+    - 动作标签：该段开始念的时候播放动作（标签在句末时，前一段念完才播放）。
+    返回 (段列表, 是否有显式表情标签)。没有任何标签时返回一个 expression=None 的整段。
     """
     text = text or ""
-    matches = list(TAG_RE.finditer(text))
-    if not matches:
+    markers = []
+    for m in TAG_RE.finditer(text):
+        markers.append((m.start(), m.end(), "expr", m))
+    for m in ACTION_TAG_RE.finditer(text):
+        act = _action_tags.get(m.group(1).lower())
+        if act:
+            markers.append((m.start(), m.end(), "act", act))
+    markers.sort(key=lambda x: x[0])
+    has_expr = any(k == "expr" for _, _, k, _ in markers)
+    if not markers:
         return [Segment(strip_tags(text), None)], False
+
     segs: List[Segment] = []
-    head = strip_tags(text[:matches[0].start()])
-    if head.strip():
-        segs.append(Segment(head, None))
-    for i, m in enumerate(matches):
-        end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
-        body = strip_tags(text[m.end():end])
-        expr = normalize(m.group(1))
-        try:
-            inten = max(0.0, min(1.0, float(m.group(2)))) if m.group(2) else default_intensity
-        except ValueError:
-            inten = default_intensity
-        if segs and not body.strip():
-            # 标签后没有文字（例如句末的标签）：作用于前一段
-            if expr:
-                segs[-1].expression, segs[-1].intensity = expr, inten
+    cur = Segment("", None)
+    pos = 0
+    for st, en, kind, val in markers:
+        if st < pos:          # 重叠（理论上不会出现）
             continue
-        segs.append(Segment(body, expr, inten))
-    # 合并相邻同表情段，减少 TTS 切段
+        chunk = strip_tags(text[pos:st])
+        if chunk:
+            cur.text += chunk
+        if kind == "expr":
+            expr = normalize(val.group(1))
+            try:
+                inten = max(0.0, min(1.0, float(val.group(2)))) if val.group(2) else default_intensity
+            except ValueError:
+                inten = default_intensity
+            if cur.text.strip():
+                segs.append(cur)
+                cur = Segment("", expr, inten)
+            else:
+                cur.expression, cur.intensity = expr, inten
+        else:
+            if cur.text.strip():
+                segs.append(cur)
+                cur = Segment("", None)
+            cur.actions.append(val)
+        pos = en
+    cur.text += strip_tags(text[pos:])
+    if cur.text.strip() or cur.actions:
+        segs.append(cur)
+    elif cur.expression and segs:
+        # 句末的表情标签（后面没有文字）：作用于前一段
+        segs[-1].expression, segs[-1].intensity = cur.expression, cur.intensity
+    elif cur.expression:
+        segs.append(cur)
+
+    # 合并相邻段：后一段没有新表情、也没有动作时并入前一段，减少 TTS 切段
     merged: List[Segment] = []
     for s in segs:
-        if merged and (s.expression is None or (s.expression == merged[-1].expression
-                                                 and s.intensity == merged[-1].intensity)):
+        if merged and not s.actions and (s.expression is None or (
+                s.expression == merged[-1].expression and s.intensity == merged[-1].intensity)):
             merged[-1].text += s.text
         else:
             merged.append(s)
-    return merged, True
+    return merged, has_expr
 
 
 # ---------- 关键词兜底 ----------
@@ -163,8 +245,9 @@ def detect(text: str, threshold: float = 1.5) -> Tuple[Optional[str], float]:
 
 class StreamTagFilter:
     """
-    流式输出时把 {{expr:..}} / {{anim:..}} 从文字里去掉（标签可能被拆在多个 chunk 中）。
+    流式输出时把 {{expr:..}} / {{anim:..}} / [wave] 这类标签从文字里去掉（标签可能被拆在多个 chunk 中）。
     feed() 返回可以安全输出的文本；flush() 返回剩余文本。
+    未登记的方括号文字（如 [1]）原样放行。
     """
 
     def __init__(self):
@@ -174,8 +257,10 @@ class StreamTagFilter:
         self._buf += chunk or ""
         out = ""
         while True:
-            i = self._buf.find("{{")
-            if i < 0:
+            i2 = self._buf.find("{{")
+            i1 = self._buf.find("[")
+            cands = [x for x in (i2, i1) if x >= 0]
+            if not cands:
                 # 末尾单个 "{" 可能是标签开头，先留着
                 if self._buf.endswith("{"):
                     out += self._buf[:-1]
@@ -184,6 +269,27 @@ class StreamTagFilter:
                     out += self._buf
                     self._buf = ""
                 return out
+            i = min(cands)
+            if i == i1:
+                j = self._buf.find("]", i)
+                if j < 0:
+                    out += self._buf[:i]
+                    self._buf = self._buf[i:]
+                    if len(self._buf) > _MAX_ACTION_TAG_LEN or "\n" in self._buf:   # 不是标签，放行
+                        out += self._buf[0]
+                        self._buf = self._buf[1:]
+                        continue
+                    return out
+                tag = self._buf[i:j + 1]
+                m = ACTION_TAG_RE.fullmatch(tag)
+                if m and m.group(1).lower() in _action_tags:
+                    out += self._buf[:i]
+                    self._buf = self._buf[j + 1:]
+                else:
+                    # 不是登记的标签：放行这个 "["，继续往后找（里面可能还嵌着别的标签）
+                    out += self._buf[:i + 1]
+                    self._buf = self._buf[i + 1:]
+                continue
             j = self._buf.find("}}", i)
             if j < 0:
                 out += self._buf[:i]
@@ -199,6 +305,25 @@ class StreamTagFilter:
     def flush(self) -> str:
         rest, self._buf = self._buf, ""
         return strip_tags(rest)
+
+
+def has_open_tag(text: str) -> bool:
+    """文本末尾是否有还没收完整的标签（流式切句时用，避免把半个标签送进 TTS）"""
+    text = text or ""
+    i = text.rfind("{{")
+    if i >= 0 and "}}" not in text[i:]:
+        return True
+    i = text.rfind("[")
+    return i >= 0 and "]" not in text[i:] and len(text) - i <= _MAX_ACTION_TAG_LEN and "\n" not in text[i:]
+
+
+def action_prompt_hint(tags: Optional[Dict[str, str]] = None) -> str:
+    """告诉主 AI 可以用哪些动作标签（只列英文标签，避免提示词太长）"""
+    names = [k for k in (tags or _action_tags) if k.isascii()]
+    if not names:
+        return ""
+    return ("\n\n【动作指令】需要做动作时，在句子里插入方括号动作标签，可用：" + "、".join("[%s]" % n for n in names) +
+            "。一条回复最多 2 个，标签不会被念出来，也不会显示给用户。例：[wave]你好呀！")
 
 
 PROMPT_HINT = (

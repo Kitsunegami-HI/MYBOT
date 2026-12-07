@@ -166,6 +166,8 @@ class AgentManager:
             st = load_avatar_settings({}, avatar_path="")
         self.avatar_settings = st
         self._load_lipsync_config(st)
+        # [wave] 等动作标签表：决定哪些方括号文字是动作标签（会从语音和聊天文字里去掉）
+        exprmod.set_action_tags(st["vrm"].get("action_tags"))
         self.expression_config = st["expression"]
 
         vmc_cfg = st["vmc"]
@@ -203,6 +205,9 @@ class AgentManager:
         self.lipsync_web_fps = float(lcfg.get("web_push_fps", 30.0))
         self.lipsync_fallback = str(lcfg.get("fallback", "rhythm"))
         self.lipsync_mixer_buffer = int(lcfg.get("mixer_buffer", 1024))
+        # browser：把 TTS 音频发给网页，由网页用 Web Audio 做五元音口型；server：网页直接用服务端权重
+        self.lipsync_web_mode = str(lcfg.get("web_mode", "browser"))
+        self.lipsync_browser_lead = float(lcfg.get("browser_lead", 0.25))
 
     def avatar_status(self) -> dict:
         """给 /api/avatar/status 用的运行状态"""
@@ -301,6 +306,8 @@ class AgentManager:
         avatar_on = bool(self.avatar_settings["vmc"]["enabled"]) or bool(self.avatar_settings["vrm"]["enabled"])
         if avatar_on and expr_cfg.get("prompt_hint", True) and "{{expr:" not in main_persona:
             main_persona = main_persona + exprmod.PROMPT_HINT
+        if avatar_on and self.avatar_settings["vrm"].get("action_prompt_hint", True) and "【动作指令】" not in main_persona:
+            main_persona = main_persona + exprmod.action_prompt_hint()
         sub_persona = config.get("sub_persona", "")
         signature = (api_key, api_base, main_model, sub_model, main_persona, sub_persona, memory_path)
         if signature != self._llm_signature:
@@ -576,16 +583,40 @@ class AgentManager:
             elif first_in_reply:
                 segments[0].expression, segments[0].intensity = "neutral", 1.0
         tts_on = bool(self.tts and self.tts.enabled)
-        applied = False
+        applied = acted = False
         for seg in segments:
             if tts_on:
-                if seg.text.strip():
-                    await self.enqueue_tts(seg.text, seg.expression, seg.intensity)
-                elif seg.expression:
-                    await self.enqueue_tts("", seg.expression, seg.intensity)
-            elif seg.expression and not applied:
-                self._apply_expression(seg.expression, seg.intensity)
-                applied = True
+                if seg.text.strip() or seg.expression or seg.actions:
+                    await self.enqueue_tts(seg.text if seg.text.strip() else "", seg.expression,
+                                           seg.intensity, seg.actions)
+            else:
+                if seg.expression and not applied:
+                    self._apply_expression(seg.expression, seg.intensity)
+                    applied = True
+                if seg.actions and not acted:
+                    # 没有语音时无法和念到的位置同步：只播第一个动作，避免几个动作同一瞬间互相覆盖
+                    self._play_action(seg.actions[0])
+                    acted = True
+
+    def _play_action(self, anim_id: str):
+        """播放动作：网页 VRM 查表播放 .vrma；Warudo 若是内置手势名则发手臂姿态（需 vmc.send_bones）"""
+        name = str(anim_id or "").strip()
+        if not name:
+            return
+        self._push_avatar({"type": "animation", "name": name})
+        if self.vmc is not None and name in VMC_GESTURES:
+            try:
+                self.vmc.set_gesture(name)
+            except Exception as e:
+                logger.debug(f"[动作] 发送到 Warudo 失败: {e}")
+
+    def _set_thinking(self, value: bool):
+        """等 AI 回复期间让网页 VRM 做思考动作（vrm.thinking_animation）"""
+        value = bool(value)
+        if getattr(self, "_thinking", False) == value:
+            return
+        self._thinking = value
+        self._push_avatar({"type": "thinking", "value": value})
 
     def _vmc_set_blink(self, value: float = 1.0):
         if self.vmc is not None:
@@ -605,11 +636,7 @@ class AgentManager:
         anim_pattern = r'{{anim:([^}]+)}}'
         anim_matches = re.findall(anim_pattern, text)
         for anim in anim_matches:
-            name = anim.strip()
-            # 网页 VRM：播放对应的 .vrma 动作；Warudo：若是内置手势名则发手臂姿态（需 vmc.send_bones）
-            self._push_avatar({"type": "animation", "name": name})
-            if self.vmc is not None and name in VMC_GESTURES:
-                self.vmc.set_gesture(name)
+            self._play_action(anim.strip())
         text = re.sub(anim_pattern, '', text)
         
         print(f"✅ [DEBUG] 解析后文本: {text[:50]}...")
@@ -627,13 +654,18 @@ class AgentManager:
                 item = await self.tts_queue.get()
                 if item is None:
                     break
-                if isinstance(item, tuple):
+                actions = []
+                if isinstance(item, tuple) and len(item) == 4:
+                    text, expr, inten, actions = item
+                elif isinstance(item, tuple):
                     text, expr, inten = item
                 else:
                     text, expr, inten = item, None, 1.0
-                # 在这一段开始念的时候才切表情
+                # 在这一段开始念的时候才切表情、做动作
                 if expr:
                     self._apply_expression(expr, inten)
+                for act in (actions or [])[:1]:
+                    self._play_action(act)
                 if not text or not text.strip():
                     self.tts_queue.task_done()
                     continue
@@ -647,9 +679,11 @@ class AgentManager:
                 logger.error(f"[TTS] 播放异常: {e}")
                 self.tts_queue.task_done()
 
-    async def enqueue_tts(self, text: str, expression: Optional[str] = None, intensity: float = 1.0):
+    async def enqueue_tts(self, text: str, expression: Optional[str] = None, intensity: float = 1.0,
+                          actions: Optional[list] = None):
         text = exprmod.strip_tags(text or "")
-        if not text.strip() and not expression:
+        actions = list(actions or [])
+        if not text.strip() and not expression and not actions:
             return
         if self.tts_queue.full():
             try:
@@ -658,7 +692,7 @@ class AgentManager:
                 logger.warning("[TTS] 队列已满，丢弃旧任务")
             except:
                 pass
-        await self.tts_queue.put((text, expression, intensity))
+        await self.tts_queue.put((text, expression, intensity, actions))
         self._start_tts_worker()
 
     async def _play_tts_with_energy(self, text: str) -> bool:
@@ -700,6 +734,12 @@ class AgentManager:
             duration = sound.get_length()
             latency = getattr(self, "lipsync_audio_latency", 0.06)
             push_web = getattr(self, "lipsync_web_push", True)
+            # 浏览器端口型：先把音频发给网页，约定好开始时刻，网页用 Web Audio 自己分析五元音。
+            # 服务端权重照常推送，网页没能分析（例如浏览器禁止音频）时自动用它兜底。
+            if push_web and getattr(self, "lipsync_web_mode", "browser") == "browser":
+                lead = await self._offer_browser_audio(audio_file, latency)
+                if lead > 0:
+                    await asyncio.sleep(lead)
 
             channel = sound.play()
             t0 = time.perf_counter()
@@ -740,6 +780,28 @@ class AgentManager:
                     os.unlink(audio_file)
                 except OSError:
                     pass
+
+    async def _offer_browser_audio(self, audio_file: str, latency: float) -> float:
+        """
+        把这段 TTS 音频登记到网页服务并通知 VRM 页面，返回本机播放前应等待的秒数（lipsync.browser_lead）。
+        没有网页连接或出错时返回 0（不额外等待，不影响出声）。
+        """
+        try:
+            if not ws.vmc_manager.active_connections:
+                return 0.0
+            with open(audio_file, "rb") as f:
+                data = f.read()
+            ext = os.path.splitext(audio_file)[1].lower()
+            mime = {".wav": "audio/wav", ".ogg": "audio/ogg", ".mp3": "audio/mpeg"}.get(ext, "audio/mpeg")
+            url = ws.register_tts_audio(data, mime)
+            lead = max(0.0, float(getattr(self, "lipsync_browser_lead", 0.25)))
+            # 约定的“声音真正出来”的时刻（本机墙钟，毫秒）；OBS 与本程序在同一台电脑上，时钟一致
+            start_ms = (time.time() + lead + max(0.0, latency)) * 1000.0
+            self._push_avatar({"type": "tts_audio", "url": url, "start_at": round(start_ms, 1)})
+            return lead
+        except Exception as e:
+            logger.debug(f"[LipSync] 发送音频给网页失败，改用服务端口型: {e}")
+            return 0.0
 
     @staticmethod
     def _rhythm_weights(t: float, duration: float) -> dict:
@@ -814,8 +876,11 @@ class AgentManager:
 
         tag_filter = exprmod.StreamTagFilter()
         first_sentence = True
+        self._set_thinking(True)
         try:
             async for chunk in main_backend.chat_stream(user_message):
+                if chunk:
+                    self._set_thinking(False)
                 full_reply += chunk
                 sentence_buffer += chunk
                 # 用户（以及 B 站弹幕）看到的文字去掉 {{expr}}/{{anim}} 标签
@@ -825,8 +890,7 @@ class AgentManager:
 
                 if any(p in chunk for p in ["。", "！", "？", "?", "!", "\n"]):
                     # 标签还没收完整时先不切句，避免把半个标签送进 TTS 念出来
-                    open_i = sentence_buffer.rfind("{{")
-                    if sentence_buffer.strip() and (open_i < 0 or "}}" in sentence_buffer[open_i:]):
+                    if sentence_buffer.strip() and not exprmod.has_open_tag(sentence_buffer):
                         await self._speak_with_expressions(sentence_buffer, first_in_reply=first_sentence)
                         first_sentence = False
                         sentence_buffer = ""
@@ -848,6 +912,7 @@ class AgentManager:
             log_messages.append({"role": "bot", "content": full_reply})
 
         finally:
+            self._set_thinking(False)
             self._speaking = False
 
     # ---------- 非流式处理 ----------
@@ -900,6 +965,7 @@ class AgentManager:
             return reply
 
         self._speaking = True
+        self._set_thinking(True)
 
         try:
             if sub_active:
@@ -930,6 +996,7 @@ class AgentManager:
             if self.content_filter and not self.content_filter.check(reply):
                 reply = "（内容被拦截）大小姐觉得这个话题不太合适喵~"
 
+            self._set_thinking(False)
             raw_reply = reply
             # 执行动画指令并去掉标签（表情标签留给下面按段处理）
             reply, _ = self._parse_ai_commands(reply)
@@ -942,6 +1009,7 @@ class AgentManager:
                 await self._drive_avatar_with_reply(reply, user_message)
 
         finally:
+            self._set_thinking(False)
             self._speaking = False
 
         log_messages.append({"role": "bot", "content": reply})

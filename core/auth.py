@@ -31,6 +31,8 @@ PUBLIC_EXACT = {"/login", "/logout", "/vrm", "/vrm-viewer", "/favicon.ico"}
 PUBLIC_PREFIX = ("/static/",)
 PUBLIC_GET_EXACT = {"/api/avatar/state", "/api/avatar/animations"}
 PUBLIC_WS = {"/ws/vmc"}
+# TTS 音频给 OBS 里的 VRM 页面做浏览器端口型分析；地址里带一次性随机令牌，几分钟后失效
+PUBLIC_GET_PREFIX = ("/api/avatar/tts_audio/",)
 # 本机非浏览器程序（Node 桥接、内置 MC 适配器）可免令牌连接的 WS
 LOCAL_TRUSTED_WS = {"/ws/minecraft"}
 LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost"}
@@ -137,7 +139,7 @@ def _is_loopback(scope) -> bool:
 def _is_public(scope_type: str, method: str, path: str) -> bool:
     if path in PUBLIC_EXACT or path.startswith(PUBLIC_PREFIX):
         return True
-    if scope_type == "http" and method in ("GET", "HEAD") and path in PUBLIC_GET_EXACT:
+    if scope_type == "http" and method in ("GET", "HEAD") and (path in PUBLIC_GET_EXACT or path.startswith(PUBLIC_GET_PREFIX)):
         return True
     if scope_type == "websocket" and path in PUBLIC_WS:
         return True
