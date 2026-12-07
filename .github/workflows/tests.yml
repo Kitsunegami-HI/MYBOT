@@ -36,6 +36,8 @@ jobs:
           if [ -f requirements.txt ]; then
             pip install -r requirements.txt
           fi
+          # Test-only: FastAPI's TestClient (used by tests/test_workflow.py WorkAPITests) needs httpx
+          pip install httpx
 
       - name: Run tests
         env:
