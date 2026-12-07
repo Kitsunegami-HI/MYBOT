@@ -2,6 +2,7 @@
 import os
 import yaml
 import json
+from urllib.parse import quote
 import zipfile
 import shutil
 import tempfile
@@ -223,11 +224,14 @@ class VMCConnectionManager:
             self.active_connections.remove(websocket)
 
     async def broadcast(self, message: dict):
-        for conn in self.active_connections:
+        dead = []
+        for conn in list(self.active_connections):
             try:
                 await conn.send_json(message)
             except Exception:
-                pass
+                dead.append(conn)
+        for conn in dead:
+            self.disconnect(conn)
 
 vmc_manager = VMCConnectionManager()
 vmc_main_loop = None
@@ -283,27 +287,51 @@ async def startup_vmc():
 @app.websocket("/ws/vmc")
 async def websocket_vmc_relay(websocket: WebSocket):
     await vmc_manager.connect(websocket)
+    key = id(websocket)
     try:
         while True:
-            await websocket.receive_text()
+            raw = await websocket.receive_text()
+            # 网页 VRM 会回报自己的状态（模型是否加载、缺哪些表情/动作），给 /api/avatar/status 用
+            try:
+                msg = json.loads(raw)
+            except Exception:
+                continue
+            if isinstance(msg, dict) and msg.get("type") == "viewer_status":
+                status = {k: msg.get(k) for k in ("page", "model", "model_loaded", "error", "expressions",
+                                                  "missing_expressions", "missing_visemes", "mouth_mode",
+                                                  "animations_failed", "animation", "libs_ok")}
+                status["updated"] = datetime.now().isoformat(timespec="seconds")
+                viewer_status[key] = status
     except WebSocketDisconnect:
+        pass
+    finally:
         vmc_manager.disconnect(websocket)
+        viewer_status.pop(key, None)
+
+
+viewer_status: dict = {}
 
 # ============================================================
 # Minecraft 桥接 WebSocket 和连接管理
 # ============================================================
-minecraft_connections = []
+from core.minecraft_hub import MinecraftHub
+
+
+def _minecraft_config() -> dict:
+    try:
+        return (load_config() or {}).get("minecraft", {}) or {}
+    except Exception:
+        return {}
+
+
+# 中转：Node 桥接器用 ?role=bridge 连接，Python 适配器用 ?role=adapter 连接，消息双向转发
+mc_hub = MinecraftHub(config_provider=_minecraft_config)
+
 
 @app.websocket("/ws/minecraft")
 async def websocket_minecraft(websocket: WebSocket):
     await websocket.accept()
-    minecraft_connections.append(websocket)
-    try:
-        while True:
-            await websocket.receive_text()
-    except WebSocketDisconnect:
-        if websocket in minecraft_connections:
-            minecraft_connections.remove(websocket)
+    await mc_hub.handle(websocket, websocket.query_params.get("role", "bridge"))
 
 # ============================================================
 # 虚拟形象控制 API
@@ -336,7 +364,102 @@ async def set_avatar_control(request: Request):
         avatar_state["scale"] = data["scale"]
     if "animation" in data:
         avatar_state["animation"] = data["animation"]
+    # 推送给浏览器 VRM 页面（旧版只改了内存里的状态，页面从不读取，动作切换无效）
+    if "animation" in data:
+        await vmc_manager.broadcast({"type": "animation", "name": str(data["animation"])})
+    if "expression" in data:
+        try:
+            weight = float(data.get("weight", 1.0))
+        except (TypeError, ValueError):
+            weight = 1.0
+        try:
+            # 走 AgentManager：同时驱动 Warudo（VMC）和网页，名字统一规范化
+            from plugins.agent_plugin import agent
+            agent._apply_expression(str(data["expression"]), weight)
+        except Exception:
+            await vmc_manager.broadcast({"type": "expression", "name": str(data["expression"]), "weight": weight})
+    if "mouth_open" in data:
+        await vmc_manager.broadcast({"type": "lipsync", "weights": {"aa": avatar_state["mouth_open"]}})
     return {"status": "ok"}
+
+
+# 动作 ID → .vrma 文件。可在 agents.yaml 的 vrm.animations 覆盖/追加，例如：
+#   vrm:
+#     animations:
+#       greet: {file: static/vrm/greet.vrma, loop: false}
+DEFAULT_ANIMATIONS = {
+    "idle":   {"file": "static/vrm/idle_loop.vrma", "loop": True},
+    "greet":  {"file": "static/vrm/1.vrma", "loop": False},
+    "dance1": {"file": "static/vrm/わんだふるぷりきゅあ！++FUN☆FUN☆わんだふるDAYS!.vrma", "loop": False},
+    "dance2": {"file": "static/vrm/パイパイ仮面でどうかしらん？.vrma", "loop": False},
+    "kami":   {"file": "static/vrm/VRSuya_Loli_Kami_Requiem.vrma", "loop": False},
+    "doodle": {"file": "static/vrm/VRSuya_Doodle_Dance.vrma", "loop": False},
+}
+
+
+def _avatar_settings() -> dict:
+    from core.avatar_settings import load_avatar_settings
+    try:
+        cfg = load_config() or {}
+    except Exception:
+        cfg = {}
+    return load_avatar_settings(cfg)
+
+
+def _animation_table(vrm_cfg: dict = None) -> dict:
+    """
+    动作 ID → {url, loop} 或 {procedural, loop}。
+    文件不存在 / 路径不合法时，若该 ID 配了程序化替代（vrm.procedural_fallback）则返回替代动作，
+    网页会用程序生成的挥手、点头、摇摆等动作顶上；没有替代的 ID 不会出现在列表里。
+    """
+    vrm_cfg = vrm_cfg if vrm_cfg is not None else _avatar_settings()["vrm"]
+    table = {k: dict(v) for k, v in DEFAULT_ANIMATIONS.items()}
+    for k, v in (vrm_cfg.get("animations") or {}).items():
+        if isinstance(v, str):
+            v = {"file": v}
+        if isinstance(v, dict) and (v.get("file") or v.get("procedural")):
+            table[str(k)] = {**table.get(str(k), {}), **v}
+    fallback = vrm_cfg.get("procedural_fallback") or {}
+    for pid in ("wave", "nod", "shake"):
+        table.setdefault(pid, {"procedural": pid, "loop": False})
+    out = {}
+    for k, v in table.items():
+        loop = bool(v.get("loop", k == "idle"))
+        f = str(v.get("file") or "").replace("\\", "/").lstrip("/")
+        if f and f.startswith("static/") and ".." not in f and Path(f).is_file():
+            out[k] = {"url": "/" + quote(f), "loop": loop, "fallback": fallback.get(k)}
+        elif v.get("procedural") or fallback.get(k):
+            out[k] = {"procedural": v.get("procedural") or fallback.get(k), "loop": loop,
+                      "missing_file": f or None}
+    return out
+
+
+@app.get("/api/avatar/animations")
+async def get_avatar_animations():
+    return _animation_table()
+
+
+@app.get("/api/avatar/status")
+async def get_avatar_status():
+    """虚拟形象整体状态：Warudo 发送端、已打开的网页 VRM、动作表、关键配置"""
+    st = _avatar_settings()
+    agent_status = None
+    try:
+        from plugins.agent_plugin import agent
+        agent_status = agent.avatar_status()
+    except Exception as e:
+        agent_status = {"error": f"AgentManager 不可用: {e}"}
+    from core.avatar_settings import resolve_vrm_model
+    anims = _animation_table(st["vrm"])
+    return {
+        "agent": agent_status,
+        "viewers": list(viewer_status.values()),
+        "vrm": {"enabled": st["vrm"]["enabled"], "configured_model": st["vrm"]["model_path"],
+                "resolved_model": resolve_vrm_model(st["vrm"])},
+        "animations": anims,
+        "animations_missing_file": sorted(k for k, v in anims.items() if v.get("missing_file")),
+        "state": avatar_state,
+    }
 
 @app.get("/api/avatar/state")
 async def get_avatar_state():
@@ -372,7 +495,9 @@ async def update_minecraft_config(request: Request):
     })
     config["minecraft"] = mc
     save_config(config)
-    return {"status": "ok"}
+    # 推给已连接的桥接器：它会断开当前机器人并用新地址重新进服
+    await mc_hub.push_config()
+    return {"status": "ok", "bridge_connected": mc_hub.status()["bridge_connected"]}
 
 PACK_DIR = Path("static/minecraft/packs")
 PACK_DIR.mkdir(parents=True, exist_ok=True)
@@ -415,21 +540,32 @@ async def delete_pack(filename: str):
 
 @app.post("/api/minecraft/command")
 async def send_minecraft_command(request: Request):
-    data = await request.json()
-    command = data.get("command", "")
+    """
+    让机器人在服务器里执行一条指令，并返回真实结果：
+    - 桥接器没连上 / 机器人不在服务器 / 超时 → success=false 和原因（HTTP 503/504）；
+    - 成功 → success=true，output 是执行后 1~2 秒内服务器回给机器人的消息（例如“权限不足”“已传送”）。
+    旧版用了 Starlette 不存在的 conn.send(str)，异常被吞掉后照样返回 ok。
+    """
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    command = str((data or {}).get("command", "")).strip().lstrip("/")
     if not command:
-        return {"error": "缺少 command 参数"}
-    if not minecraft_connections:
-        return {"error": "没有 Minecraft 桥接器连接"}
-    for conn in minecraft_connections:
-        try:
-            await conn.send(json.dumps({
-                "type": "send_command",
-                "command": command
-            }))
-        except:
-            pass
-    return {"status": "ok"}
+        return JSONResponse(status_code=400, content={"success": False, "error": "缺少 command 参数"})
+    res = await mc_hub.request({"type": "send_command", "command": command}, timeout=10)
+    output = (res.get("data") or {}).get("output", []) if isinstance(res.get("data"), dict) else []
+    body = {"success": res["success"], "command": "/" + command, "output": output, "error": res.get("error", "")}
+    if res["success"]:
+        return body
+    code = 504 if "没有回应" in body["error"] else 503
+    return JSONResponse(status_code=code, content=body)
+
+
+@app.get("/api/minecraft/bridge")
+async def get_minecraft_bridge_status():
+    """中转与桥接器状态：桥接器是否连接、机器人是否在服务器、最近错误"""
+    return {**mc_hub.status(), "config": mc_hub.bridge_config()}
 
 # ===== 新增：Minecraft 状态查询 =====
 @app.get("/api/minecraft/status")
@@ -444,11 +580,13 @@ async def get_minecraft_status():
             mc_adapter = adapter
             break
     if not mc_adapter:
-        return {"error": "Minecraft 适配器未加载"}
-    # 组装状态
+        return {"error": "Minecraft 适配器未加载", "bridge": mc_hub.status()}
+    # 组装状态：connected 表示“机器人真的在服务器里”，而不只是适配器连上了中转
     state = mc_adapter.ai_state.copy()
     state["nearby_players"] = mc_adapter.nearby_players
-    state["connected"] = mc_adapter.websocket is not None
+    hub = mc_hub.status()
+    state["connected"] = hub["bot_online"]
+    state["bridge"] = hub
     return state
 
 # ============================================================
@@ -776,404 +914,68 @@ async def websocket_tts_endpoint(websocket: WebSocket):
 # ============================================================
 # VRM 活皮套
 # ============================================================
+def _render_vrm_viewer(page_cfg: dict) -> HTMLResponse:
+    try:
+        with open("static/vrm_viewer.html", "r", encoding="utf-8") as f:
+            html = f.read()
+    except FileNotFoundError:
+        return HTMLResponse("<h1>缺少 static/vrm_viewer.html</h1>", status_code=500)
+    # 注入页面配置（</ 转义防止提前闭合 script）
+    payload = json.dumps(page_cfg, ensure_ascii=False).replace("</", "<\\/")
+    return HTMLResponse(html.replace("/*__MYBOT_VRM_CONFIG__*/null", payload))
+
+
+def _vrm_page_config(for_obs: bool) -> dict:
+    from core.avatar_settings import resolve_vrm_model, resolve_libs
+    st = _avatar_settings()
+    v = st["vrm"]
+    model = resolve_vrm_model(v)
+    return {
+        "modelUrl": ("/" + quote(model)) if model else None,
+        "modelMissing": None if model else v.get("model_path"),
+        "scale": v["scale"], "xOffset": v["x_offset"], "yOffset": v["y_offset"],
+        "transparent": bool(v["background_transparent"]) if for_obs else False,
+        "showUi": not for_obs,
+        "cameraFov": v["camera_fov"], "cameraPosition": v["camera_position"], "cameraTarget": v["camera_target"],
+        "lightIntensity": v["light_intensity"],
+        "lookAt": v["look_at"],
+        "crossfade": v["crossfade"],
+        "idle": v["idle_animation"],
+        "proceduralIdle": v["procedural_idle"],
+        # 逻辑表情名 → 模型中的表情名，例如 {surprised: "Surprised"}
+        "expressionNames": {str(k): str(x) for k, x in (v.get("expression_names") or {}).items()},
+        "expressionFallback": v.get("expression_fallback") or {},
+        "talkingExpressionScale": v["talking_expression_scale"],
+        "relaxOverrides": v["relax_expression_overrides"],
+        "jawFallback": v["jaw_fallback"], "jawMaxAngle": v["jaw_max_angle"],
+        "blinkInterval": v["blink_interval"], "blinkDuration": v["blink_duration"],
+        "visemeAttack": v["viseme_attack_rate"], "visemeRelease": v["viseme_release_rate"], "visemeTimeout": v["viseme_timeout"],
+        "exprSwitchSpeed": v["expression_switch_speed"], "exprFadeSpeed": v["expression_fade_speed"],
+        "exprHold": st["expression"]["hold"], "exprTail": st["expression"]["tail"],
+        "page": "obs" if for_obs else "viewer",
+    }
+
+
+def _render_vrm_page(for_obs: bool) -> HTMLResponse:
+    from core.avatar_settings import resolve_libs
+    st = _avatar_settings()
+    libs = resolve_libs(st["vrm"])
+    resp = _render_vrm_viewer(_vrm_page_config(for_obs))
+    importmap = {"imports": {
+        "three": libs["three"], "three/addons/": libs["three_addons"],
+        "@pixiv/three-vrm": libs["three_vrm"], "@pixiv/three-vrm-animation": libs["three_vrm_animation"],
+    }}
+    body = resp.body.decode("utf-8").replace("/*__MYBOT_IMPORTMAP__*/null", json.dumps(importmap))
+    return HTMLResponse(body, status_code=resp.status_code)
+
+
 @app.get("/vrm", response_class=HTMLResponse)
 def vrm_display():
-    config = load_config()
-    vrm_config = config.get("vrm", {})
-    if not vrm_config.get("enabled"):
-        return HTMLResponse("<h1>VRM 未启用，请在配置文件或仪表盘中开启</h1>")
-    model_path = vrm_config.get("model_path", "static/vrm/Chocolat.vrm")
-    scale = vrm_config.get("scale", 1.0)
-    x_offset = vrm_config.get("x_offset", 0)
-    y_offset = vrm_config.get("y_offset", 0)
-    transparent = vrm_config.get("background_transparent", True)
-
-    bg_color = "transparent" if transparent else "#000"
-
-    html = '''<!DOCTYPE html>
-<html>
-<head>
-    <meta charset="utf-8">
-    <title>VRM 活皮套 · VMC 实时驱动</title>
-
-<style>
-:root {
-    --bg: #0d0d12; --bg-sidebar: #12121a; --bg-card: #1a1a24;
-    --text: #ffffff; --text-dim: #a1a1aa; --text-muted: #71717a;
-    --primary: #8b5cf6; --primary-hover: #7c3aed;
-    --success: #10b981; --danger: #ef4444;
-    --border: #27273a; --ring: rgba(139,92,246,0.3);
-    --radius: 12px; --shadow: 0 4px 24px rgba(0,0,0,0.3);
-}
-* { margin:0; padding:0; box-sizing:border-box; }
-body {
-    background: var(--bg);
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, "PingFang SC", "Microsoft YaHei", sans-serif;
-    color: var(--text);
-    display:flex;
-    min-height:100vh;
-}
-.sidebar {
-    width: 240px;
-    background: var(--bg-sidebar);
-    border-right: 1px solid var(--border);
-    padding: 20px 12px;
-    display:flex;
-    flex-direction:column;
-    gap: 4px;
-}
-.sidebar .logo {
-    font-size: 1.1rem;
-    font-weight: 600;
-    color: var(--text);
-    margin-bottom: 24px;
-    padding: 0 12px;
-    display:flex;
-    align-items:center;
-    gap: 10px;
-}
-.sidebar .logo span { font-size: 1.4rem; }
-.nav-btn {
-    width: 100%;
-    text-align: left;
-    padding: 10px 12px;
-    border-radius: 8px;
-    background: transparent;
-    border: none;
-    color: var(--text-dim);
-    cursor: pointer;
-    font-size: 0.9rem;
-    transition: all 0.2s;
-    display: flex;
-    align-items: center;
-    gap: 10px;
-}
-.nav-btn:hover { background: rgba(255,255,255,0.05); color: var(--text); }
-.nav-btn.active { background: var(--primary); color: #fff; }
-.nav-btn .icon { font-size: 1rem; width: 20px; text-align: center; }
-.theme-toggle {
-    margin-top: auto;
-    padding: 10px;
-    text-align: center;
-    cursor: pointer;
-    border-radius: 8px;
-    background: rgba(255,255,255,0.03);
-    color: var(--text-dim);
-    font-size: 0.85rem;
-    border: 1px solid var(--border);
-}
-.main { flex: 1; padding: 32px 40px; overflow-y: auto; background: var(--bg); }
-.tab-content { display: none; }
-.tab-content.active { display: block; }
-h1 { font-size: 1.5rem; font-weight: 600; margin-bottom: 24px; color: var(--text); }
-.card {
-    background: var(--bg-card);
-    border-radius: var(--radius);
-    padding: 24px;
-    margin-bottom: 20px;
-    border: 1px solid var(--border);
-}
-.card h2 { font-size: 1rem; font-weight: 600; margin-bottom: 16px; color: var(--text); display: flex; align-items: center; gap: 8px; }
-label { display: block; margin-bottom: 6px; color: var(--text-dim); font-size: 0.85rem; }
-input, textarea, select {
-    width: 100%;
-    padding: 10px 12px;
-    background: rgba(0,0,0,0.2);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    color: var(--text);
-    margin-bottom: 12px;
-    outline: none;
-    font-size: 0.9rem;
-}
-input:focus, textarea:focus, select:focus { border-color: var(--primary); box-shadow: 0 0 0 3px var(--ring); }
-.btn {
-    padding: 10px 20px;
-    background: var(--primary);
-    border: none;
-    border-radius: 8px;
-    color: #fff;
-    font-size: 0.9rem;
-    font-weight: 500;
-    cursor: pointer;
-    transition: all 0.2s;
-}
-.btn:hover { background: var(--primary-hover); }
-.btn.ghost { background: transparent; border: 1px solid var(--border); color: var(--text-dim); }
-.btn.ghost:hover { border-color: var(--text-dim); color: var(--text); }
-.btn.sm { padding: 6px 12px; font-size: 0.8rem; }
-.status-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; }
-.status-item {
-    background: rgba(255,255,255,0.02);
-    border-radius: 10px;
-    padding: 16px;
-    text-align: center;
-    border: 1px solid var(--border);
-}
-.status-item .value { font-size: 1.5rem; font-weight: 700; color: var(--primary); }
-.status-item .label { font-size: 0.75rem; color: var(--text-muted); margin-top: 6px; }
-.badge {
-    display: inline-block;
-    padding: 4px 10px;
-    border-radius: 12px;
-    font-size: 0.75rem;
-    font-weight: 500;
-    margin: 3px 5px;
-    background: rgba(139,92,246,0.15);
-    color: var(--primary);
-}
-.badge.on { background: rgba(16,185,129,0.15); color: var(--success); }
-#log {
-    background: rgba(0,0,0,0.3);
-    border-radius: 10px;
-    padding: 12px;
-    height: 280px;
-    overflow-y: auto;
-    font-family: "Consolas", monospace;
-    font-size: 0.8rem;
-}
-.log-line { padding: 4px 8px; border-radius: 6px; margin-bottom: 2px; }
-.log-line.user { background: rgba(139,92,246,0.1); }
-.log-line.bot { background: rgba(16,185,129,0.1); }
-.plugin-card { background: rgba(255,255,255,0.02); border-radius: 10px; padding: 16px; margin-bottom: 10px; border: 1px solid var(--border); }
-.plugin-card summary { cursor: pointer; font-weight: 600; font-size: 0.95rem; }
-#chatBox { display: flex; flex-direction: column; gap: 8px; }
-.chat-msg { max-width: 75%; padding: 10px 14px; border-radius: 14px; font-size: 0.9rem; }
-.chat-msg.user { align-self: flex-end; background: var(--primary); color: #fff; }
-.chat-msg.bot { align-self: flex-start; background: rgba(255,255,255,0.05); color: var(--text); }
-@media (max-width: 768px) {
-    body { flex-direction: column; }
-    .sidebar { width: 100%; flex-direction: row; flex-wrap: wrap; padding: 10px; gap: 6px; }
-    .sidebar .logo { margin-bottom: 0; margin-right: 12px; font-size: 1rem; }
-    .nav-btn { padding: 8px 10px; font-size: 0.8rem; width: auto; }
-    .main { padding: 16px; }
-    .status-grid { grid-template-columns: repeat(2, 1fr); }
-}
-</style>
-
-</head>
-<body>
-    <div id="status-tip">💤 待机中...</div>
-    <div id="ws-status">│ 连接中...</div>
-    <div id="debug">│ 初始化...</div>
-    <script type="importmap">
-    {
-        "imports": {
-            "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
-            "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/",
-            "@pixiv/three-vrm": "https://cdn.jsdelivr.net/npm/@pixiv/three-vrm@2.1.2/lib/three-vrm.module.js"
-        }
-    }
-    </script>
-    <script type="module">
-    import * as THREE from 'three';
-    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-    import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-    import { VRMLoaderPlugin } from '@pixiv/three-vrm';
-
-    // ---- 场景 ----
-    const scene = new THREE.Scene();
-    scene.background = null;
-    const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 100);
-    camera.position.set(0, 1.2, 2.5);
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-    renderer.setSize(window.innerWidth, window.innerHeight);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    renderer.setClearColor(0x000000, 0);
-    document.body.appendChild(renderer.domElement);
-
-    const light = new THREE.DirectionalLight(0xffffff, 1.5);
-    light.position.set(1, 1, 1).normalize();
-    scene.add(light);
-    scene.add(new THREE.AmbientLight(0x555555));
-
-    const controls = new OrbitControls(camera, renderer.domElement);
-    controls.target.set(0, 1, 0);
-    controls.update();
-    controls.enableDamping = true;
-
-    const mouse = new THREE.Vector2(0, 0);
-    document.addEventListener('mousemove', (e) => {
-        mouse.x = (e.clientX / window.innerWidth) * 2 - 1;
-        mouse.y = -(e.clientY / window.innerHeight) * 2 + 1;
-    });
-
-    // ---- 加载 VRM ----
-    const loader = new GLTFLoader();
-    loader.register((parser) => new VRMLoaderPlugin(parser));
-    const modelPath = '/''' + model_path + '''';
-    let vrm = null;
-    let clock = new THREE.Clock();
-    const baseY = ''' + str(y_offset) + ''';
-    const debugEl = document.getElementById('debug');
-    const wsStatusEl = document.getElementById('ws-status');
-
-    // ---- VMC 骨骼名称映射 ----
-    const boneMap = {
-        'Head': 'head',
-        'Neck': 'neck',
-        'UpperChest': 'upperChest',
-        'Chest': 'chest',
-        'Spine': 'spine',
-        'Hips': 'hips',
-        'LeftUpperArm': 'leftUpperArm',
-        'LeftLowerArm': 'leftLowerArm',
-        'LeftHand': 'leftHand',
-        'RightUpperArm': 'rightUpperArm',
-        'RightLowerArm': 'rightLowerArm',
-        'RightHand': 'rightHand',
-        'LeftUpperLeg': 'leftUpperLeg',
-        'LeftLowerLeg': 'leftLowerLeg',
-        'LeftFoot': 'leftFoot',
-        'RightUpperLeg': 'rightUpperLeg',
-        'RightLowerLeg': 'rightLowerLeg',
-        'RightFoot': 'rightFoot',
-        'LeftShoulder': 'leftShoulder',
-        'RightShoulder': 'rightShoulder',
-    };
-
-    // ---- BlendShape 名称映射 ----
-    const blendshapeMap = {
-        'Blink': 'blink',
-        'EyeOpen_L': 'eyeLid',
-        'EyeOpen_R': 'eyeLid',
-        'MouthOpen': 'aa',
-        'MouthSmile': 'happy',
-        'MouthFrown': 'sad',
-        'Angry': 'angry',
-        'Surprised': 'surprised',
-    };
-
-    // ---- 加载模型 ----
-    loader.load(
-        modelPath,
-        (gltf) => {
-            vrm = gltf.userData.vrm;
-            vrm.scene.scale.set(''' + str(scale) + ''', ''' + str(scale) + ''', ''' + str(scale) + ''');
-            vrm.scene.position.set(''' + str(x_offset) + ''', baseY, 0);
-            vrm.scene.rotation.y = Math.PI;
-            scene.add(vrm.scene);
-
-            if (vrm.lookAt) vrm.lookAt.target = new THREE.Vector3(0, 0, 0);
-
-            let presets = [], mapKeys = [];
-            if (vrm.blendShapeProxy) {
-                try { presets = vrm.blendShapeProxy.getPresetNames() || []; } catch(e) {}
-                try { mapKeys = Object.keys(vrm.blendShapeProxy._blendShapeMap || {}); } catch(e) {}
-            }
-            debugEl.innerHTML = `▤ 预设: ${presets.join(', ') || '无'}\n▤ 映射: ${mapKeys.join(', ') || '无'}`;
-            console.log('预设:', presets);
-            console.log('映射:', mapKeys);
-
-            // ---- 连接 WebSocket VMC 中继 ----
-            const ws = new WebSocket('ws://' + window.location.host + '/ws/vmc');
-            ws.onopen = () => {
-                wsStatusEl.textContent = '● VMC 已连接';
-                wsStatusEl.style.color = '#0f0';
-            };
-            ws.onclose = () => {
-                wsStatusEl.textContent = '○ VMC 断开';
-                wsStatusEl.style.color = '#f00';
-            };
-            ws.onerror = (e) => {
-                wsStatusEl.textContent = '! WebSocket 错误';
-                wsStatusEl.style.color = '#ff0';
-            };
-            ws.onmessage = (ev) => {
-                try {
-                    const data = JSON.parse(ev.data);
-                    if (!vrm) return;
-                    if (data.type === 'bone') {
-                        const vrmName = boneMap[data.name];
-                        if (vrmName && vrm.humanoid) {
-                            const boneNode = vrm.humanoid.getBoneNode(vrmName);
-                            if (boneNode) {
-                                const pos = data.position;
-                                boneNode.position.set(pos[0], pos[1], pos[2]);
-                                const rot = data.rotation;
-                                boneNode.quaternion.set(rot[0], rot[1], rot[2], rot[3]);
-                            }
-                        }
-                    } else if (data.type === 'blendshape') {
-                        if (vrm.blendShapeProxy) {
-                            const vrmName = blendshapeMap[data.name] || data.name;
-                            try {
-                                vrm.blendShapeProxy.setValue(vrmName, data.weight);
-                            } catch(e) {
-                                console.warn('BlendShape 设置失败:', vrmName, e);
-                            }
-                        }
-                    }
-                } catch(e) {
-                    console.warn('WebSocket 消息解析失败:', e);
-                }
-            };
-
-            // ---- 动画循环（呼吸、眨眼、眼球追踪） ----
-            let blinkTimer = 0;
-            let breathPhase = 0;
-
-            function animate() {
-                requestAnimationFrame(animate);
-                const delta = clock.getDelta();
-                controls.update();
-
-                if (!vrm) {
-                    renderer.render(scene, camera);
-                    return;
-                }
-
-                try {
-                    // 呼吸
-                    breathPhase += delta * 0.8;
-                    vrm.scene.position.y = baseY + Math.sin(breathPhase) * 0.002;
-                    vrm.scene.rotation.z = Math.sin(breathPhase * 0.7) * 0.002;
-
-                    // 眨眼（备用）
-                    blinkTimer += delta;
-                    if (blinkTimer > 2.5 + Math.random() * 3) {
-                        blinkTimer = 0;
-                        if (vrm.blendShapeProxy) {
-                            try {
-                                vrm.blendShapeProxy.setValue('blink', 1.0);
-                                setTimeout(() => {
-                                    if (vrm && vrm.blendShapeProxy) vrm.blendShapeProxy.setValue('blink', 0);
-                                }, 120);
-                            } catch(e) {}
-                        }
-                    }
-
-                    // 眼球追踪
-                    if (vrm.lookAt) {
-                        const lookTarget = new THREE.Vector3(mouse.x * 0.6, mouse.y * 0.3 + 0.2, 1.8);
-                        vrm.lookAt.target.copy(lookTarget);
-                    }
-                } catch(e) {
-                    console.error('动画循环出错:', e);
-                }
-
-                renderer.render(scene, camera);
-            }
-            animate();
-        },
-        undefined,
-        (error) => {
-            console.error('× VRM 加载失败:', error);
-            document.getElementById('status-tip').textContent = '× 模型加载失败';
-            document.getElementById('status-tip').style.opacity = '1';
-            debugEl.innerHTML = `× 加载失败: ${error.message}`;
-        }
-    );
-
-    window.addEventListener('resize', () => {
-        camera.aspect = window.innerWidth / window.innerHeight;
-        camera.updateProjectionMatrix();
-        renderer.setSize(window.innerWidth, window.innerHeight);
-    });
-    </script>
-</body>
-</html>'''
-    return HTMLResponse(html)
+    """OBS 浏览器源使用的透明背景 VRM 页面"""
+    if not _avatar_settings()["vrm"]["enabled"]:
+        return HTMLResponse("<h1>VRM 未启用，请在配置文件或仪表盘中开启（vrm.enabled: true）</h1>"
+                            "<p>调试可直接打开 <a href='/vrm-viewer'>/vrm-viewer</a>。</p>")
+    return _render_vrm_page(for_obs=True)
 
 # ============================================================
 # TTS 测试页面
@@ -1379,28 +1181,53 @@ def tts_test_page():
 # ============================================================
 @app.post("/api/vmc/test")
 async def test_vmc_connection(request: Request):
+    """
+    向 Warudo 连续发送 3 秒：开心表情 + 依次 A/I/U/E/O 口型。
+    如果主程序已经有发往同一地址的 VMC 发送端，就直接用它（另开一个发送端会和主发送端互相覆盖，表情一闪就没）。
+    注意：UDP 发出去不代表对方收到了，请以 Warudo 画面为准。
+    """
     data = await request.json()
-    ip = data.get("ip", "127.0.0.1")
-    port = data.get("port", 39539)
+    ip = str(data.get("ip", "127.0.0.1")).strip()
     try:
-        # VMC 数据必须持续发送才能让 Warudo 保持住表情，这里持续 3 秒。
-        from core.vmc_client import VMCClient
-        client = VMCClient(ip=ip, port=port)
+        port = int(data.get("port", 39539))
+    except (TypeError, ValueError):
+        return {"success": False, "message": "端口必须是数字"}
+    from core.vmc_client import VMCClient
+    client, temp = None, False
+    try:
+        try:
+            from plugins.agent_plugin import agent
+            if agent.vmc is not None and agent.vmc.status()["target"] == f"{ip}:{port}":
+                client = agent.vmc
+        except Exception:
+            client = None
+        if client is None:
+            vmc_cfg = dict(_avatar_settings()["vmc"])
+            vmc_cfg.update({"ip": ip, "port": port})
+            client, temp = VMCClient.from_config(vmc_cfg), True
         client.set_expression("happy", 1.0)
-        await asyncio.sleep(3)
-        client.reset_all()
-        client.close()
-        return {"success": True, "message": f"已持续发送 3 秒开心表情到 {ip}:{port}，请观察 Warudo 皮套"}
+        for v in ("aa", "ih", "ou", "ee", "oh"):
+            for _ in range(6):
+                client.set_visemes({v: 0.8})
+                await asyncio.sleep(0.1)
+        client.set_visemes({})
+        await asyncio.sleep(0.5)
+        client.set_expression("neutral", 1.0)
+        st = client.status()
+        if st.get("send_errors"):
+            return {"success": False, "message": f"发送出错 {st['send_errors']} 次：{st['last_error']}，请检查 IP/端口"}
+        return {"success": True, "message": f"已向 {ip}:{port} 发送 3 秒开心表情和 A/I/U/E/O 口型，请观察 Warudo 皮套。"
+                                             f"没反应请检查 Warudo 的 VMC Receiver 端口和 vmc.blendshape_style"}
     except Exception as e:
         return {"success": False, "message": str(e)}
+    finally:
+        if temp and client is not None:
+            client.close()
 
 @app.get("/vrm-viewer", response_class=HTMLResponse)
 def vrm_viewer_page():
-    try:
-        with open("static/vrm_viewer.html", "r", encoding="utf-8") as f:
-            return HTMLResponse(content=f.read())
-    except FileNotFoundError:
-        return HTMLResponse("<h1>请创建 static/vrm_viewer.html</h1>")
+    """调试用预览页（带状态面板和动作按钮）"""
+    return _render_vrm_page(for_obs=False)
 
 # ============================================================
 # 主仪表盘 HTML（专业版）
@@ -1432,9 +1259,28 @@ def logout():
     return resp
 
 
+CONSOLE_INDEX = Path("static/console/index.html")
+
+
 @app.get("/", response_class=HTMLResponse)
 def dashboard():
-    return HTMLResponse(DASHBOARD_TEMPLATE.read_text(encoding="utf-8"))
+    # FIELD HUD 控制台（PR #3）
+    return HTMLResponse(DASHBOARD_TEMPLATE.read_text(encoding="utf-8"), headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/console", response_class=HTMLResponse)
+def dashboard_console():
+    # 陪伴 / 工作双模式控制台（PR #2，Live2D 占位槽），作为备用入口保留
+    try:
+        return HTMLResponse(CONSOLE_INDEX.read_text(encoding="utf-8"), headers={"Cache-Control": "no-cache"})
+    except FileNotFoundError:
+        return RedirectResponse("/", status_code=303)
+
+
+@app.get("/classic")
+def dashboard_classic():
+    # 旧版内嵌页面已移除，保留地址避免书签失效
+    return RedirectResponse("/", status_code=303)
 
 # ============================================================
 # 启动入口

@@ -1,6 +1,8 @@
 import json
-import asyncio
 import re
+import asyncio
+import logging
+import traceback
 import websockets
 from typing import Optional
 from core.adapter import Adapter
@@ -8,6 +10,14 @@ from core.event import (
     BaseEvent, EventType,
     PrivateMessageEvent, GroupMessageEvent
 )
+
+
+logger = logging.getLogger(__name__)
+
+
+def _at_cq_pattern(self_id: str) -> "re.Pattern":
+    """只匹配 @ 机器人自己的 CQ 码：[CQ:at,qq=<self_id>] 或 [CQ:at,qq=<self_id>,name=xxx]，QQ 号整段匹配。"""
+    return re.compile(rf"\[CQ:at,qq={re.escape(self_id)}(?:,[^\]]*)?\]")
 
 
 class OneBotAdapter(Adapter):
@@ -24,15 +34,33 @@ class OneBotAdapter(Adapter):
                     self.ws = ws
                     print("[OneBot] 连接成功")
                     async for raw_msg in ws:
-                        data = json.loads(raw_msg)
-                        event = self._build_event(data)
-                        if event:
-                            await self._emit_event(event)
+                        # 单条消息的任何错误（JSON 解析、插件异常、AI 接口超时、发送失败……）
+                        # 只记日志并跳过这一条，不能冒泡到外层——否则会断开连接并等 30 秒重连
+                        try:
+                            data = json.loads(raw_msg)
+                            event = self._build_event(data)
+                            if event:
+                                await self._emit_event(event)
+                        except asyncio.CancelledError:
+                            raise
+                        except websockets.ConnectionClosed:
+                            raise
+                        except Exception as e:
+                            logger.error("[OneBot] 处理消息出错，已跳过该消息: %s\n%s",
+                                         e, traceback.format_exc())
+                            print(f"[OneBot] 处理消息出错，已跳过该消息: {e}")
+                print("[OneBot] 连接已关闭，5 秒后重连...")
+                await asyncio.sleep(5)
+            except asyncio.CancelledError:
+                raise
             except ConnectionRefusedError:
                 print("[OneBot] 连接失败：NapCat 未运行，30秒后重试...")
                 await asyncio.sleep(30)
+            except websockets.ConnectionClosed as e:
+                print(f"[OneBot] 连接断开: {e}，5 秒后重连...")
+                await asyncio.sleep(5)
             except Exception as e:
-                print(f"[OneBot] 未知错误: {e}，30秒后重试...")
+                print(f"[OneBot] 连接错误: {e}，30秒后重试...")
                 await asyncio.sleep(30)
 
     def _build_event(self, data: dict) -> Optional[BaseEvent]:
@@ -59,6 +87,9 @@ class OneBotAdapter(Adapter):
         elif msg_type == "group":
             group_id = str(data.get("group_id", ""))
             at_bot = self._is_at_bot(data, raw_msg)
+            if at_bot:
+                # 把 @机器人 这段从文本里去掉，插件 / 命令 / AI 拿到的是纯内容（如 "/help"）
+                raw_msg = _at_cq_pattern(str(data.get("self_id"))).sub("", raw_msg).strip()
             return GroupMessageEvent(
                 type=EventType.MESSAGE_GROUP,
                 platform=self.platform_name,
@@ -74,6 +105,12 @@ class OneBotAdapter(Adapter):
 
     @staticmethod
     def _is_at_bot(data: dict, raw_message: str) -> bool:
+        """群消息是否 @ 了机器人自己。
+
+        - 只认 QQ 号与本条事件的 self_id 完全相等的 @，@其他成员 / @全体成员 都不算；
+        - 有结构化消息段（message 为数组）时以消息段为准，文本里形似 CQ 码的内容不算；
+        - 只有字符串格式的消息才回退到 raw_message 里的 CQ 码匹配。
+        """
         self_id = str(data.get("self_id") or "")
         if not self_id:
             return False
@@ -86,10 +123,7 @@ class OneBotAdapter(Adapter):
                 and str(segment["data"].get("qq", "")) == self_id
                 for segment in segments
             )
-        # 兼容字符串消息；完整匹配 QQ 号，避免把 @其他人或 @全体当作 @机器人。
-        return bool(re.search(
-            rf"\[CQ:at,qq={re.escape(self_id)}(?:,[^\]]*)?\]", raw_message
-        ))
+        return bool(_at_cq_pattern(self_id).search(raw_message or ""))
 
     async def send_message(self, target: str, message: str):
         if target.startswith("private_"):

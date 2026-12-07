@@ -10,7 +10,7 @@
 - **虚拟形象**：Live2D 和 VRM 3D 皮套支持
 - **语音功能**：TTS 语音合成、STT 语音识别
 - **知识库**：向量检索、语义搜索
-- **Web控制台**：实时监控、配置管理、日志查看
+- **Web控制台**：FIELD 工业 HUD 控制台（首页 `/`），实时监控、配置管理、日志查看、工作模式；陪伴 / 工作双模式的 Live2D 控制台保留在 `/console`（模型接入见 [static/console/README.md](static/console/README.md)）
 
 ## 📦 快速开始
 
@@ -194,7 +194,8 @@ __commands__ = {
 
 - 黑灰与明黄色的工业 HUD，带立体模块按钮、环形人物展示区，以及桌面和手机布局。
 - 中央直接预览 `vrm.model_path` 指向的本地 VRM 人物，支持拖动旋转、滚轮缩放、复位视角和自动旋转；人物设置可从首页快捷入口打开。
-- Three.js 与 VRM 加载器随静态资源提供，无需外部 CDN。独立展示页仍为 `/vrm-viewer`，`?embed=1` 可使用透明背景。
+- Three.js 与 VRM 加载器随静态资源提供，无需外部 CDN。首页嵌入的展示页是 `/static/ui/vrm-embed.html`（`?embed=1` 透明背景）；带表情、口型和动作播放的完整预览页仍为 `/vrm-viewer`，OBS 用 `/vrm`。
+- 陪伴 / 工作双模式的 Live2D 控制台在 `/console`；旧地址 `/classic` 会跳回首页。
 - 保留原有功能页，配置支持搜索与折叠；聊天支持 Enter 发送、Shift + Enter 换行，操作结果使用页面内提示。
 
 ### 工作模式
@@ -277,3 +278,9 @@ MIT License
 
 **提示**：首次启动时，框架会自动生成必要目录和配置文件。
 
+## 虚拟形象（VRM / Warudo）
+
+- 调参速查（每个参数调大/调小的效果）：[docs/AVATAR_TUNING.md](docs/AVATAR_TUNING.md)
+- 配置与兜底行为：[docs/AVATAR_CONFIG.md](docs/AVATAR_CONFIG.md)（参数在 `config/avatar_config.yaml`）
+- 页面、接口、WebSocket 消息与 AI 标签：[docs/AVATAR_API.md](docs/AVATAR_API.md)
+- OBS 浏览器源：`http://127.0.0.1:8000/vrm`；调试页：`/vrm-viewer`

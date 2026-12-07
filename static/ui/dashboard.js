@@ -72,7 +72,7 @@ function setModelPath(path,force=false){
     document.querySelector('[aria-label="独立打开模型展示"]').href='/vrm-viewer?model='+encodeURIComponent(url.pathname);
     document.getElementById('avatarName').textContent=decodeURIComponent(url.pathname.split('/').pop()).replace(/\.vrm$/i,'');
     updateModelState('loading','正在载入 VRM 人物…');
-    document.getElementById('avatarFrame').src='/vrm-viewer?embed=1&model='+encodeURIComponent(url.pathname);
+    document.getElementById('avatarFrame').src='/static/ui/vrm-embed.html?embed=1&model='+encodeURIComponent(url.pathname);
     document.getElementById('rotateModel').setAttribute('aria-pressed','false');modelRotating=false;
     clearTimeout(modelTimeout);modelTimeout=setTimeout(()=>updateModelState('error','模型载入超时，请检查路径或重新加载'),45000);
 }

@@ -1,33 +1,550 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>MyBot · VRM 展示</title>
-  <style>
-    * { box-sizing: border-box; }
-    html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; color-scheme: dark; }
-    body { background: radial-gradient(ellipse at 50% 80%, #35372e, #191b1b 70%); color: #eceee8; font: 14px 'Segoe UI','Microsoft YaHei',sans-serif; }
-    body.embedded { background: transparent; }
-    canvas { display: block; width: 100%; height: 100%; outline: none; touch-action: none; }
-    #info { position: absolute; top: 18px; left: 18px; right: 18px; pointer-events: none; display: flex; gap: 12px; align-items: center; }
-    #info strong { background: #eddf4b; color: #191b1b; padding: 8px 12px; letter-spacing: .08em; }
-    #status { padding: 8px 12px; background: #1b1d1de8; border: 1px solid #ffffff25; }
-    .embedded #info { display: none; }
-    #help { position: absolute; bottom: 18px; left: 50%; transform: translateX(-50%); color: #b7bab2; white-space: nowrap; }
-    .embedded #help { display: none; }
-  </style>
-  <script type="importmap">
-  {"imports": {
-    "three": "/static/vendor/three/three.module.js",
-    "three/addons/": "/static/vendor/three/addons/",
-    "@pixiv/three-vrm": "/static/vendor/three-vrm/three-vrm.module.js"
-  }}
-  </script>
+<meta charset="utf-8">
+<title>MyBot VRM</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; }
+  canvas { display: block; }
+  #panel { position: absolute; top: 10px; left: 10px; color: #fff; font: 12px/1.6 system-ui, sans-serif;
+           background: rgba(0,0,0,.6); padding: 8px 12px; border-radius: 8px; max-width: 380px; }
+  #panel button { margin: 2px; padding: 2px 8px; font-size: 12px; cursor: pointer; }
+  #panel .row { margin-top: 4px; }
+  #panel .warn { color: #ffcf5c; }
+  #panel details { margin-top: 6px; color: #ddd; }
+  #fatal { position: absolute; inset: 0; display: none; align-items: center; justify-content: center;
+           color: #fff; font: 15px/1.7 system-ui, sans-serif; background: rgba(0,0,0,.75); padding: 24px; text-align: center; }
+  .hidden { display: none !important; }
+</style>
 </head>
 <body>
-  <div id="info"><strong>MYBOT / VRM</strong><span id="status" role="status">正在准备渲染器…</span></div>
-  <div id="help">拖动旋转 · 滚轮缩放 · 右键平移</div>
-  <script type="module" src="/static/ui/vrm-viewer.js"></script>
+<div id="panel" class="hidden">
+  <div id="status">加载中...</div>
+  <div id="ws">WebSocket: 连接中</div>
+  <div id="diag" class="warn"></div>
+  <div class="row" id="anims"></div>
+  <div class="row" id="exprs"></div>
+  <div class="row"><button id="lipTest">口型测试</button> <button id="blinkTest">眨眼</button></div>
+  <details>
+    <summary>用法</summary>
+    <div>· 本页 /vrm-viewer 用于调试；OBS 请添加浏览器源 <b>/vrm</b>（透明背景，需 vrm.enabled: true）。</div>
+    <div>· URL 参数：?model=/static/vrm/xx.vrm &amp;scale=1.2 &amp;yOffset=-0.1 &amp;ui=0</div>
+    <div>· 按钮带 * 的动作缺少文件，正在用程序化动作代替。</div>
+    <div>· 黄色提示里列出的缺失表情可在 vrm.expression_names / expression_fallback 中配置。</div>
+    <div>· 全部配置见 docs/AVATAR_CONFIG.md，接口见 docs/AVATAR_API.md。</div>
+  </details>
+</div>
+<div id="fatal"></div>
+
+<script>
+// 前端库地址由服务端按配置注入（本地 static/lib 优先，否则 CDN）。直接打开静态文件时使用 CDN。
+(function () {
+  var im = /*__MYBOT_IMPORTMAP__*/null || { imports: {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/",
+    "@pixiv/three-vrm": "https://cdn.jsdelivr.net/npm/@pixiv/three-vrm@3/lib/three-vrm.module.min.js",
+    "@pixiv/three-vrm-animation": "https://cdn.jsdelivr.net/npm/@pixiv/three-vrm-animation@3/lib/three-vrm-animation.module.min.js"
+  } };
+  var el = document.createElement('script');
+  el.type = 'importmap';
+  el.textContent = JSON.stringify(im);
+  document.currentScript.after(el);
+  window.__showFatal = function (msg) {
+    var f = document.getElementById('fatal');
+    f.innerHTML = msg; f.style.display = 'flex';
+  };
+  // 库加载失败（离线、CDN 被墙）时模块脚本根本不会执行，这里给出明确提示
+  setTimeout(function () {
+    if (!window.__vrmBooted) window.__showFatal('前端库加载失败：three.js / three-vrm 没能下载。<br>' +
+      '请检查网络，或按 docs/AVATAR_CONFIG.md「离线使用」把库文件放到 static/lib/ 下。');
+  }, 20000);
+})();
+</script>
+<script type="module">
+/*
+ * MyBot VRM 页面：/vrm（OBS，透明背景）与 /vrm-viewer（调试面板）共用。
+ * 服务端通过 /ws/vmc 推送：expression / lipsync / animation / speaking，外部动捕的 bone / blendshape 也走这里。
+ * 兜底策略：
+ *  - 模型缺某个表情 → expressionFallback 指定的替代表情；都没有就忽略（不清掉当前表情）
+ *  - 模型缺部分口型 → 用 aa 代替；完全没有口型 → 用下巴骨骼张嘴（jawFallback）
+ *  - 没有 blink → 用 blinkLeft + blinkRight
+ *  - 动作文件缺失或损坏 → 程序化动作（挥手 / 点头 / 摇头 / 摇摆 / 待机）
+ */
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
+import { VRMAnimationLoaderPlugin, createVRMAnimationClip } from '@pixiv/three-vrm-animation';
+window.__vrmBooted = true;
+
+// ---------- 配置 ----------
+const injected = /*__MYBOT_VRM_CONFIG__*/null;
+const CFG = Object.assign({
+  modelUrl: '/static/vrm/Chocolat.vrm', modelMissing: null, scale: 1, xOffset: 0, yOffset: 0,
+  transparent: false, showUi: true, page: 'viewer',
+  cameraFov: 30, cameraPosition: [0, 1.3, 3.0], cameraTarget: [0, 1.0, 0], lightIntensity: 1.0, lookAt: 'auto',
+  crossfade: 0.4, idle: 'idle', proceduralIdle: true,
+  expressionNames: {}, expressionFallback: { surprised: ['happy', 0.35], relaxed: ['happy', 0.5] },
+  talkingExpressionScale: 0.7, relaxOverrides: true, jawFallback: true, jawMaxAngle: 0.25,
+  blinkInterval: [2.0, 5.5], blinkDuration: 0.16, visemeAttack: 35, visemeRelease: 18, visemeTimeout: 0.3,
+  exprSwitchSpeed: 7, exprFadeSpeed: 4, exprHold: 4.0, exprTail: 1.5,
+}, injected || {});
+const qs = new URLSearchParams(location.search);
+for (const k of ['scale', 'xOffset', 'yOffset', 'crossfade', 'talkingExpressionScale']) if (qs.has(k)) CFG[k] = parseFloat(qs.get(k));
+if (qs.has('model')) { CFG.modelUrl = qs.get('model'); CFG.modelMissing = null; }
+if (qs.has('ui')) CFG.showUi = qs.get('ui') !== '0';
+if (qs.has('lookAt')) CFG.lookAt = qs.get('lookAt');
+
+const $ = (id) => document.getElementById(id);
+if (CFG.showUi) $('panel').classList.remove('hidden');
+const setStatus = (t) => { $('status').textContent = t; };
+const diag = { page: CFG.page, model: CFG.modelUrl, model_loaded: false, error: '', expressions: [],
+  missing_expressions: [], missing_visemes: [], mouth_mode: 'none', animations_failed: [], animation: null, libs_ok: true };
+const showDiag = () => {
+  const lines = [];
+  if (diag.missing_expressions.length) lines.push('缺少表情：' + diag.missing_expressions.join(', '));
+  if (diag.mouth_mode !== 'visemes') lines.push('口型模式：' + ({ partial: '部分口型（缺的用 aa 代替）', jaw: '下巴骨骼', none: '无（模型没有口型也没有下巴骨骼）' }[diag.mouth_mode] || diag.mouth_mode));
+  if (diag.animations_failed.length) lines.push('动作加载失败：' + diag.animations_failed.join(', '));
+  $('diag').textContent = lines.join('\n');
+  $('diag').style.whiteSpace = 'pre-line';
+};
+
+// ---------- 场景 ----------
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.setClearColor(0x333333, CFG.transparent ? 0 : 1);
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(CFG.cameraFov, innerWidth / innerHeight, 0.1, 50);
+camera.position.fromArray(CFG.cameraPosition);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.fromArray(CFG.cameraTarget);
+controls.enableDamping = true;
+controls.enabled = CFG.showUi;   // OBS 页面不允许误拖动镜头
+controls.update();
+
+const dirLight = new THREE.DirectionalLight(0xffffff, Math.PI * 0.9 * CFG.lightIntensity);
+dirLight.position.set(1, 1.5, 2);
+scene.add(dirLight, new THREE.AmbientLight(0xffffff, 0.6 * CFG.lightIntensity));
+
+const lookTarget = new THREE.Object3D();
+scene.add(lookTarget);
+const mouse = new THREE.Vector2();
+addEventListener('mousemove', (e) => mouse.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1));
+const lookMode = CFG.lookAt === 'auto' ? (CFG.showUi ? 'mouse' : 'camera') : CFG.lookAt;
+
+// ---------- 状态 ----------
+let vrm = null, mixer = null, ws = null;
+const clock = new THREE.Clock();
+const animTable = {};
+const clipCache = new Map();
+let currentAction = null, currentAnimId = null;
+let procedural = null;          // {name, start, duration, loop}
+let mocapUntil = 0;
+const approach = (cur, tgt, rate, dt) => cur + (tgt - cur) * (1 - Math.exp(-rate * dt));
+const now = () => performance.now() / 1000;
+
+const VISEMES = ['aa', 'ih', 'ou', 'ee', 'oh'];
+const visTarget = { aa: 0, ih: 0, ou: 0, ee: 0, oh: 0 };
+const visValue = { aa: 0, ih: 0, ou: 0, ee: 0, oh: 0 };
+let visLastUpdate = 0;
+const EXPRS = ['happy', 'angry', 'sad', 'relaxed', 'surprised'];
+const exprTarget = Object.fromEntries(EXPRS.map((k) => [k, 0]));
+const exprValue = Object.fromEntries(EXPRS.map((k) => [k, 0]));
+let exprSetAt = 0, exprHold = CFG.exprHold, exprTail = CFG.exprTail;
+let lastTalkAt = -10, talkMix = 0;
+const EXPR_ALIAS = { joy: ['happy', 1], fun: ['relaxed', 1], sorrow: ['sad', 1], excited: ['happy', 1],
+  confused: ['surprised', .5], disgusted: ['angry', .6], fearful: ['surprised', .8], embarrassed: ['happy', .6],
+  proud: ['happy', .7], sleepy: ['relaxed', .8], playful: ['happy', .8], love: ['happy', 1], determined: ['angry', .4] };
+const EXPR_CANDIDATES = {
+  happy: ['happy', 'joy', 'smile'], angry: ['angry', 'mad'], sad: ['sad', 'sorrow'],
+  relaxed: ['relaxed', 'fun'], surprised: ['surprised', 'surprise', 'shock', 'odoroki', 'びっくり', '惊讶'],
+  aa: ['aa', 'a'], ih: ['ih', 'i'], ou: ['ou', 'u'], ee: ['ee', 'e'], oh: ['oh', 'o'],
+  blink: ['blink'], blinkLeft: ['blinkleft', 'blink_l'], blinkRight: ['blinkright', 'blink_r'],
+};
+const VMC_BLEND_MAP = { a: 'aa', i: 'ih', u: 'ou', e: 'ee', o: 'oh', joy: 'happy', angry: 'angry', sorrow: 'sad',
+  fun: 'relaxed', surprised: 'surprised', neutral: 'neutral', blink: 'blink', blink_l: 'blinkLeft', blink_r: 'blinkRight' };
+const resolved = {};            // 逻辑名 → 模型表情名
+const exprRoute = {};           // 逻辑表情 → [实际逻辑表情, 强度系数]（缺失时走替代）
+let mouthMode = 'none';
+const mocapExpr = {};
+let blinkT = 0, nextBlink = 2, blinkPhase = -1;
+
+// ---------- 加载 ----------
+const loader = new GLTFLoader();
+loader.register((p) => new VRMLoaderPlugin(p));
+loader.register((p) => new VRMAnimationLoaderPlugin(p));
+
+function analyseModel(v) {
+  const em = v.expressionManager;
+  const names = em ? em.expressions.map((e) => e.expressionName) : [];
+  diag.expressions = names;
+  const lower = new Map(names.map((n) => [n.toLowerCase(), n]));
+  for (const [logical, cands] of Object.entries(EXPR_CANDIDATES)) {
+    const ov = CFG.expressionNames[logical];
+    const want = ov ? [String(ov).toLowerCase()] : cands;
+    resolved[logical] = want.map((c) => lower.get(c)).find(Boolean) || null;
+  }
+  // 表情替代：缺失的表情按 expressionFallback 改用别的表情（再缺就忽略）
+  diag.missing_expressions = [];
+  for (const k of EXPRS) {
+    if (resolved[k]) { exprRoute[k] = [k, 1]; continue; }
+    diag.missing_expressions.push(k);
+    const fb = CFG.expressionFallback[k];
+    exprRoute[k] = (fb && resolved[fb[0]]) ? [fb[0], +fb[1] || 1] : null;
+  }
+  // 口型模式
+  const have = VISEMES.filter((k) => resolved[k]);
+  diag.missing_visemes = VISEMES.filter((k) => !resolved[k]);
+  if (have.length === 5) mouthMode = 'visemes';
+  else if (resolved.aa) mouthMode = 'partial';
+  else if (CFG.jawFallback && v.humanoid.getNormalizedBoneNode('jaw')) mouthMode = 'jaw';
+  else mouthMode = 'none';
+  diag.mouth_mode = mouthMode;
+  // VRM1 表情 overrideMouth=block 会在表情生效时完全屏蔽口型 → 放宽成 blend
+  if (em && CFG.relaxOverrides) {
+    for (const e of em.expressions) {
+      if (EXPRS.some((k) => resolved[k] === e.expressionName) && e.overrideMouth === 'block') e.overrideMouth = 'blend';
+    }
+  }
+}
+
+async function loadModel() {
+  if (!CFG.modelUrl) throw new Error(`找不到模型文件（配置为 ${CFG.modelMissing || '空'}），请把 .vrm 放到 static/vrm/ 并设置 vrm.model_path`);
+  setStatus('模型加载中...');
+  const gltf = await loader.loadAsync(CFG.modelUrl, (ev) => {
+    if (ev.total) setStatus(`模型加载中 ${Math.round(ev.loaded / ev.total * 100)}%`);
+  });
+  const v = gltf.userData.vrm;
+  if (!v) throw new Error('文件不是 VRM 模型：' + CFG.modelUrl);
+  VRMUtils.removeUnnecessaryVertices(gltf.scene);
+  if (VRMUtils.combineSkeletons) VRMUtils.combineSkeletons(gltf.scene);
+  else if (VRMUtils.removeUnnecessaryJoints) VRMUtils.removeUnnecessaryJoints(gltf.scene);
+  VRMUtils.rotateVRM0(v);   // VRM0 朝向统一到 VRM1
+  v.scene.traverse((o) => { o.frustumCulled = false; });
+  v.scene.scale.setScalar(CFG.scale);
+  v.scene.position.set(CFG.xOffset, CFG.yOffset, 0);
+  scene.add(v.scene);
+  if (v.lookAt) v.lookAt.target = lookMode === 'none' ? null : lookTarget;
+  vrm = v;
+  mixer = new THREE.AnimationMixer(v.scene);
+  mixer.addEventListener('finished', (e) => {
+    if (e.action === currentAction && currentAnimId !== CFG.idle) playAnimation(CFG.idle);
+  });
+  analyseModel(v);
+  diag.model_loaded = true;
+  setStatus(`模型已加载（VRM${v.meta?.metaVersion === '0' ? '0' : '1'}）`);
+  showDiag();
+}
+
+async function loadAnimTable() {
+  try {
+    const r = await fetch('/api/avatar/animations');
+    if (r.ok) Object.assign(animTable, await r.json());
+  } catch (e) { console.warn('读取动作列表失败，只能使用程序化动作', e); }
+  for (const id of ['wave', 'nod', 'shake']) if (!animTable[id]) animTable[id] = { procedural: id, loop: false };
+  if (!animTable[CFG.idle] && CFG.proceduralIdle) animTable[CFG.idle] = { procedural: 'idle', loop: true };
+  if (CFG.showUi) {
+    $('anims').innerHTML = '动作：';
+    for (const [id, e] of Object.entries(animTable)) {
+      const b = document.createElement('button');
+      b.textContent = id + (e.procedural && e.missing_file ? '*' : '');
+      b.title = e.url ? decodeURIComponent(e.url) : '程序化动作：' + e.procedural;
+      b.onclick = () => playAnimation(id);
+      $('anims').appendChild(b);
+    }
+    $('exprs').innerHTML = '表情：';
+    for (const id of ['neutral', ...EXPRS]) {
+      const b = document.createElement('button');
+      b.textContent = id + (id !== 'neutral' && !exprRoute[id] ? '✗' : '');
+      b.onclick = () => setExpression(id, 1);
+      $('exprs').appendChild(b);
+    }
+  }
+}
+
+function getClip(url) {
+  if (!clipCache.has(url)) {
+    clipCache.set(url, loader.loadAsync(url).then((g) => {
+      const anim = g.userData.vrmAnimations && g.userData.vrmAnimations[0];
+      if (!anim) throw new Error('不是有效的 .vrma 文件');
+      return createVRMAnimationClip(anim, vrm);   // 按当前模型骨骼比例重定向
+    }));
+  }
+  return clipCache.get(url);
+}
+
+// ---------- 动作 ----------
+function startProcedural(name, loop) {
+  const durations = { idle: Infinity, wave: 2.6, nod: 1.4, shake: 1.6, dance: 8 };
+  if (!(name in durations)) name = 'idle';
+  if (currentAction) { currentAction.fadeOut(0.2); currentAction = null; }
+  procedural = { name, start: clock.elapsedTime, duration: loop ? Infinity : durations[name] };
+}
+
+async function playAnimation(id) {
+  if (!vrm || !mixer) return;
+  let entry = animTable[id];
+  if (!entry) {
+    console.warn('未知动作：', id, '（在 vrm.animations 中配置）');
+    return;
+  }
+  diag.animation = id; currentAnimId = id;
+  if (!entry.url) { startProcedural(entry.procedural, entry.loop); sendStatus(); return; }
+  let clip;
+  try { clip = await getClip(entry.url); }
+  catch (e) {
+    console.error('动作加载失败', id, e);
+    if (!diag.animations_failed.includes(id)) diag.animations_failed.push(id);
+    clipCache.delete(entry.url);
+    animTable[id] = entry = { procedural: entry.fallback || (id === CFG.idle ? 'idle' : 'wave'), loop: entry.loop, missing_file: entry.url };
+    showDiag(); sendStatus();
+    startProcedural(entry.procedural, entry.loop);
+    return;
+  }
+  if (currentAnimId !== id) return;   // 加载期间又切了别的动作
+  procedural = null;
+  const action = mixer.clipAction(clip);
+  action.reset();
+  action.setLoop(entry.loop ? THREE.LoopRepeat : THREE.LoopOnce, Infinity);
+  action.clampWhenFinished = !entry.loop;
+  action.enabled = true;
+  action.setEffectiveWeight(1);
+  if (currentAction && currentAction !== action) action.crossFadeFrom(currentAction, CFG.crossfade, false);
+  else action.fadeIn(CFG.crossfade);
+  action.play();
+  currentAction = action;
+  if (CFG.showUi) setStatus('动作：' + id);
+  sendStatus();
+}
+
+// 程序化动作。VRM 归一化骨骼 T-Pose 时旋转为 0；模型面朝 +Z，左臂沿 +X，绕 Z 负方向是放下
+function applyProcedural(t) {
+  const h = vrm.humanoid;
+  if (h.resetNormalizedPose) h.resetNormalizedPose();
+  const set = (name, x, y, z) => { const n = h.getNormalizedBoneNode(name); if (n) n.rotation.set(x, y, z); };
+  const breath = Math.sin(t * 2.2);
+  // 基础站姿
+  set('leftUpperArm', 0, 0, -1.2 + breath * 0.01);
+  set('rightUpperArm', 0, 0, 1.2 - breath * 0.01);
+  set('leftLowerArm', 0, -0.2, 0);
+  set('rightLowerArm', 0, 0.2, 0);
+  set('spine', breath * 0.01, 0, Math.sin(t * 0.5) * 0.015);
+  set('chest', breath * 0.015, 0, 0);
+  set('neck', Math.sin(t * 0.9) * 0.02, Math.sin(t * 0.37) * 0.04, Math.sin(t * 0.53) * 0.02);
+  if (!procedural || procedural.name === 'idle') return;
+  const p = (clock.elapsedTime - procedural.start);
+  const k = Math.min(1, p / 0.3) * Math.min(1, Math.max(0, (procedural.duration - p) / 0.3));  // 淡入淡出
+  switch (procedural.name) {
+    case 'wave':
+      set('rightUpperArm', 0, 0, 1.2 - k * 2.3);
+      set('rightLowerArm', 0, 0.2 - k * 0.2, k * (0.5 + Math.sin(p * 9) * 0.35));
+      set('head', 0, 0, -k * 0.08);
+      break;
+    case 'nod':
+      set('head', k * Math.max(0, Math.sin(p * 9)) * 0.28, 0, 0);
+      break;
+    case 'shake':
+      set('head', 0, k * Math.sin(p * 10) * 0.3, 0);
+      break;
+    case 'dance': {
+      const b = p * Math.PI * 2 * 1.1;
+      set('hips', 0, k * Math.sin(b / 2) * 0.2, k * Math.sin(b) * 0.06);
+      set('spine', 0, 0, -k * Math.sin(b) * 0.1);
+      set('leftUpperArm', 0, 0, -1.2 + k * (0.7 + Math.sin(b) * 0.5));
+      set('rightUpperArm', 0, 0, 1.2 - k * (0.7 - Math.sin(b) * 0.5));
+      set('head', 0, 0, k * Math.sin(b) * 0.12);
+      break;
+    }
+  }
+  if (p > procedural.duration) {
+    procedural = null;
+    if (currentAnimId !== CFG.idle) playAnimation(CFG.idle);
+  }
+}
+
+// ---------- 表情 ----------
+function setExpression(name, weight = 1, hold, tail) {
+  name = String(name || 'neutral').toLowerCase();
+  if (EXPR_ALIAS[name]) { weight *= EXPR_ALIAS[name][1]; name = EXPR_ALIAS[name][0]; }
+  if (name !== 'neutral') {
+    if (!EXPRS.includes(name)) return;                // 不认识：保持当前表情
+    const route = exprRoute[name];
+    if (!route) return;                               // 模型没有，也没有替代：保持当前表情
+    weight *= route[1]; name = route[0];
+  }
+  for (const k of EXPRS) exprTarget[k] = 0;           // 先清零：连续切换不会叠加
+  if (name !== 'neutral') exprTarget[name] = Math.max(0, Math.min(1, +weight || 0));
+  if (Number.isFinite(+hold)) exprHold = +hold;
+  if (Number.isFinite(+tail)) exprTail = +tail;
+  exprSetAt = now();
+}
+const setExpr = (em, logical, value) => { const n = resolved[logical]; if (n) em.setValue(n, value); };
+
+function applyMouth(em, values) {
+  if (mouthMode === 'visemes') { for (const k of VISEMES) setExpr(em, k, values[k]); return; }
+  if (mouthMode === 'partial') {
+    let rest = 0;
+    for (const k of VISEMES) { if (resolved[k]) setExpr(em, k, values[k]); else rest += values[k]; }
+    setExpr(em, 'aa', Math.min(1, values.aa + rest));
+    return;
+  }
+  if (mouthMode === 'jaw') {
+    const open = Math.min(1, VISEMES.reduce((s, k) => s + values[k], 0));
+    const jaw = vrm.humanoid.getNormalizedBoneNode('jaw');
+    if (jaw) jaw.rotation.x = open * CFG.jawMaxAngle;
+  }
+}
+
+function updateFace(dt) {
+  const em = vrm.expressionManager;
+  const t = now();
+  if (t - visLastUpdate > CFG.visemeTimeout) for (const k of VISEMES) visTarget[k] = 0;
+  let talking = false;
+  const mouth = {};
+  for (const k of VISEMES) {
+    const tgt = visTarget[k];
+    visValue[k] = approach(visValue[k], tgt, tgt > visValue[k] ? CFG.visemeAttack : CFG.visemeRelease, dt);
+    if (visValue[k] > 0.02) talking = true;
+    mouth[k] = mocapExpr[k] ?? visValue[k];
+  }
+  if (em || mouthMode === 'jaw') applyMouth(em, mouth);
+  if (talking) lastTalkAt = t;
+  talkMix = approach(talkMix, t - lastTalkAt < 0.35 ? 1 : 0, 4, dt);
+  if (!em) return;
+  if (exprHold > 0 && t > Math.max(exprSetAt + exprHold, lastTalkAt + exprTail)) for (const k of EXPRS) exprTarget[k] = 0;
+  const scale = 1 - (1 - CFG.talkingExpressionScale) * talkMix;
+  for (const k of EXPRS) {
+    const rate = exprTarget[k] > exprValue[k] ? CFG.exprSwitchSpeed : CFG.exprFadeSpeed;
+    exprValue[k] = approach(exprValue[k], exprTarget[k], rate, dt);
+    setExpr(em, k, mocapExpr[k] ?? exprValue[k] * scale);
+  }
+  // 眨眼：快闭慢睁；笑眼时削弱
+  let blink = 0;
+  blinkT += dt;
+  if (blinkPhase < 0 && blinkT > nextBlink) { blinkPhase = 0; blinkT = 0; }
+  if (blinkPhase >= 0) {
+    blinkPhase += dt / CFG.blinkDuration;
+    blink = blinkPhase < 0.35 ? blinkPhase / 0.35 : Math.max(0, 1 - (blinkPhase - 0.35) / 0.65);
+    if (blinkPhase >= 1) {
+      blinkPhase = -1;
+      const [lo, hi] = CFG.blinkInterval;
+      nextBlink = Math.random() < 0.12 ? 0.2 : lo + Math.random() * (hi - lo);
+    }
+  }
+  blink *= 1 - Math.max(exprValue.happy, exprValue.relaxed);
+  blink = mocapExpr.blink ?? blink;
+  if (resolved.blink) setExpr(em, 'blink', blink);
+  else { setExpr(em, 'blinkLeft', mocapExpr.blinkLeft ?? blink); setExpr(em, 'blinkRight', mocapExpr.blinkRight ?? blink); }
+}
+
+// ---------- 消息 ----------
+const _q = new THREE.Quaternion();
+let mocapClear = null;
+function onMessage(data) {
+  if (!vrm) return;
+  switch (data.type) {
+    case 'lipsync': {
+      const w = data.weights || {};
+      for (const k of VISEMES) visTarget[k] = Math.max(0, Math.min(1, +w[k] || 0));
+      visLastUpdate = now();
+      break;
+    }
+    case 'expression': setExpression(data.name, data.weight ?? 1, data.hold, data.tail); break;
+    case 'animation': playAnimation(String(data.name || '')); break;
+    case 'bone': {
+      const name = String(data.name || '');
+      const node = vrm.humanoid.getNormalizedBoneNode(name.charAt(0).toLowerCase() + name.slice(1));
+      if (!node || !data.rotation) break;
+      const [x, y, z, w] = data.rotation;
+      _q.set(x, -y, -z, w).normalize();               // Unity 左手系 → three.js 右手系
+      node.quaternion.copy(_q);
+      if (name === 'Hips' && data.position) { const [px, py, pz] = data.position; node.position.set(-px, py, pz); }
+      mocapUntil = now() + 0.5;
+      break;
+    }
+    case 'blendshape': {
+      const key = String(data.name || '');
+      mocapExpr[VMC_BLEND_MAP[key.toLowerCase()] || key] = Math.max(0, Math.min(1, +data.weight || 0));
+      clearTimeout(mocapClear);
+      mocapClear = setTimeout(() => { for (const k in mocapExpr) delete mocapExpr[k]; }, 1000);
+      break;
+    }
+  }
+}
+
+function sendStatus() {
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'viewer_status', ...diag }));
+}
+
+let wsDelay = 1000;
+function connectWs() {
+  const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
+  ws = new WebSocket(proto + location.host + '/ws/vmc');
+  ws.onopen = () => { $('ws').textContent = 'WebSocket: 已连接'; wsDelay = 1000; sendStatus(); };
+  ws.onclose = () => {
+    $('ws').textContent = `WebSocket: 断开，${Math.round(wsDelay / 1000)} 秒后重连（期间模型照常待机）`;
+    setTimeout(connectWs, wsDelay);
+    wsDelay = Math.min(15000, wsDelay * 2);
+  };
+  ws.onmessage = (ev) => { try { onMessage(JSON.parse(ev.data)); } catch (e) { console.warn(e); } };
+}
+
+$('lipTest').onclick = () => {
+  let i = 0;
+  const id = setInterval(() => {
+    const w = { aa: 0, ih: 0, ou: 0, ee: 0, oh: 0 };
+    if (i < 10) w[VISEMES[Math.floor(i / 2)]] = i % 2 ? 0.2 : 0.9;
+    onMessage({ type: 'lipsync', weights: w });
+    if (++i > 10) clearInterval(id);
+  }, 180);
+};
+$('blinkTest').onclick = () => { blinkPhase = 0; };
+
+// ---------- 主循环 ----------
+function tick() {
+  requestAnimationFrame(tick);
+  const dt = Math.min(clock.getDelta(), 0.1);
+  controls.update();
+  if (vrm) {
+    if (now() >= mocapUntil) {
+      if (currentAction && !procedural) mixer.update(dt);
+      else if (procedural || CFG.proceduralIdle) applyProcedural(clock.elapsedTime);
+    }
+    if (lookMode === 'mouse') lookTarget.position.set(mouse.x * 0.8, 1.3 + mouse.y * 0.4, 2.0);
+    else if (lookMode === 'camera') lookTarget.position.copy(camera.position);
+    updateFace(dt);
+    vrm.update(dt);
+  }
+  renderer.render(scene, camera);
+}
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+(async () => {
+  tick();
+  try {
+    await loadModel();
+    await loadAnimTable();
+    if (animTable[CFG.idle]) await playAnimation(CFG.idle);
+  } catch (e) {
+    console.error(e);
+    diag.error = String(e.message || e);
+    setStatus('加载失败：' + diag.error);
+    $('panel').classList.remove('hidden');
+    if (!CFG.showUi) window.__showFatal('VRM 加载失败：' + diag.error);
+  }
+  connectWs();
+  setInterval(sendStatus, 30000);
+})();
+</script>
 </body>
 </html>
