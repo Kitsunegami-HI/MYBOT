@@ -2,6 +2,86 @@
 let workSelected = null, workBusy = false, workConfigured = false, workRefreshing = false, workDraft = false;
 const workTerminal = new Set(['completed','needs_attention','failed','cancelled']);
 const workStatus = {queued:'已排队',planning:'规划中',running:'执行中',verifying:'复核中',completed:'已完成',needs_attention:'需要检查',failed:'执行失败',cancelled:'已取消'};
+let workSceneState={status:'idle',goal:'',steps:0,tools:0,configured:false},workSceneModel='',workSceneTimer,workSceneView='wide';
+let workActionPreview=false,workActionTimer;
+let workSceneBasic=false,workSceneGeneration=0;
+
+function workSceneCommand(command,extra={}){
+    document.getElementById('workSceneFrame')?.contentWindow?.postMessage({type:'mybot-viewer-command',command,...extra},location.origin);
+}
+async function syncWorkSceneModel(path=activeModelPath,force=false){
+    const frame=document.getElementById('workSceneFrame');if(!frame)return;
+    const model=path||'/static/vrm/Chocolat.vrm';
+    if(currentTab!=='work'&&!frame.getAttribute('src'))return;
+    if(workSceneModel===model&&!force)return;
+    workSceneModel=model;
+    const generation=++workSceneGeneration;
+    document.getElementById('workStudio').dataset.sceneState='loading';
+    document.getElementById('workSceneMessage').textContent='正在布置工作场景…';
+    let unity=false;
+    if(!workSceneBasic){
+        try{const response=await apiFetch('/api/work/scene');unity=response.ok&&(await response.json()).ready;}
+        catch(error){/* The basic scene remains usable while a build is unavailable. */}
+    }
+    if(generation!==workSceneGeneration)return;
+    document.getElementById('workStudio').dataset.engine=unity?'unity':'basic';
+    frame.src=(unity?'/unity-scene?model=':'/work-scene?embed=1&scene=work&model=')+encodeURIComponent(model);
+    clearTimeout(workSceneTimer);workSceneTimer=setTimeout(()=>{
+        document.getElementById('workStudio').dataset.sceneState='error';
+        document.getElementById('workSceneMessage').textContent='场景加载超时，可重试或检查人物模型设置。';
+    },unity?180000:45000);
+}
+function setWorkSceneActive(active){
+    if(active)syncWorkSceneModel();
+    else stopWorkActionPreview();
+    workSceneCommand('pause',{enabled:!active||document.hidden});
+}
+function updateWorkScene(task){
+    workSceneState={id:task?.id||'',status:task?.status||'idle',goal:task?.goal||'',phase:task?.phase||'',plan:task?.plan||[],steps:task?.plan?.length||0,tools:task?.tool_calls||0,events:task?.events||[],verification:task?.verification||null,error:task?.error||'',configured:workConfigured};
+    const studio=document.getElementById('workStudio');studio.dataset.workStatus=workSceneState.status;
+    document.getElementById('workSceneTaskStatus').textContent=workStatus[workSceneState.status]||'待命';
+    document.getElementById('workSceneGoal').textContent=workSceneState.goal||'等待你的下一个目标';
+    const active=['queued','planning','running','verifying'].includes(workSceneState.status);
+    if(active&&workActionPreview)stopWorkActionPreview();
+    document.getElementById('workActionPreview').disabled=active;
+    document.getElementById('workSceneSummary').textContent=workActionPreview?'动作预览中 · 不会创建任务':task?`${workSceneState.steps} 个计划步骤 · ${workSceneState.tools} 次工具调用`:workConfigured?'子 AI 已就绪，可以开始工作':'配置子 AI 后即可开始任务';
+    workSceneCommand('work-state',{state:workSceneState});
+}
+function setWorkSceneView(view){
+    workSceneView=view==='close'?'close':'wide';
+    workSceneCommand('view',{view});
+    document.querySelectorAll('[data-work-view]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.workView===view)));
+}
+function retryWorkScene(){workSceneBasic=false;syncWorkSceneModel(activeModelPath,true);}
+function useWorkBasicScene(){workSceneBasic=true;syncWorkSceneModel(activeModelPath,true);}
+function stopWorkActionPreview(){
+    workActionPreview=false;clearTimeout(workActionTimer);
+    const button=document.getElementById('workActionPreview');if(button){button.textContent='预览动作';button.setAttribute('aria-pressed','false');}
+    workSceneCommand('preview-action',{enabled:false});
+}
+function toggleWorkActionPreview(){
+    if(workActionPreview){stopWorkActionPreview();updateWorkSceneViewSummary();return;}
+    workActionPreview=true;
+    const button=document.getElementById('workActionPreview');button.textContent='停止预览';button.setAttribute('aria-pressed','true');
+    document.getElementById('workSceneSummary').textContent='动作预览中 · 不会创建任务';
+    workSceneCommand('preview-action',{enabled:true});
+    workActionTimer=setTimeout(()=>{stopWorkActionPreview();updateWorkSceneViewSummary();},18000);
+}
+function updateWorkSceneViewSummary(){
+    document.getElementById('workSceneSummary').textContent=workSceneState.goal?`${workSceneState.steps} 个计划步骤 · ${workSceneState.tools} 次工具调用`:workConfigured?'子 AI 已就绪，可以开始工作':'配置子 AI 后即可开始任务';
+}
+function focusWorkGoal(){newWorkTask();document.getElementById('workGoal').scrollIntoView({block:'center',behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});}
+window.addEventListener('message',event=>{
+    const frame=document.getElementById('workSceneFrame');
+    if(event.origin!==location.origin||event.source!==frame?.contentWindow||event.data?.type!=='mybot-viewer')return;
+    if(event.data.state==='vmc')return;
+    const state=event.data.state;
+    if(state==='ready'||state==='error')clearTimeout(workSceneTimer);
+    document.getElementById('workStudio').dataset.sceneState=state;
+    document.getElementById('workSceneMessage').textContent=event.data.message;
+    if(state==='ready'){workSceneCommand('work-state',{state:workSceneState});workSceneCommand('view',{view:workSceneView});workSceneCommand('preview-action',{enabled:workActionPreview});workSceneCommand('pause',{enabled:document.hidden||currentTab!=='work'});workSceneCommand('reduced-motion',{enabled:matchMedia('(prefers-reduced-motion: reduce)').matches});}
+});
+document.addEventListener('visibilitychange',()=>workSceneCommand('pause',{enabled:document.hidden||currentTab!=='work'}));
 
 function workElement(tag, className, text){
     const element=document.createElement(tag);if(className)element.className=className;
@@ -30,10 +110,11 @@ async function refreshWork(){
         if(workSelected){
             const response=await apiFetch('/api/work/tasks/'+encodeURIComponent(workSelected));
             renderWorkTask(await response.json());
-        }
+        }else updateWorkScene();
     }finally{workRefreshing=false;}
 }
 function renderWorkTask(task){
+    updateWorkScene(task);
     document.getElementById('workEmpty').hidden=true;document.getElementById('workTaskContent').hidden=false;
     document.getElementById('workTaskTitle').textContent=task.goal;
     const badge=document.getElementById('workTaskStatus');badge.textContent=workStatus[task.status]||task.status;badge.dataset.status=task.status;
@@ -95,6 +176,7 @@ async function cancelWork(){
 }
 function newWorkTask(){
     workDraft=true;workSelected=null;document.getElementById('workTaskContent').hidden=true;document.getElementById('workEmpty').hidden=false;
+    updateWorkScene();
     document.getElementById('workGoal').focus();
 }
 function openWorkModelConfig(){

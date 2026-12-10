@@ -1,0 +1,4 @@
+LocalPackages/** linguist-vendored=true
+Assets/MyBotWorkScene/Generated/** linguist-generated=true
+**/*.meta linguist-generated=true
+Assets/Scenes/*.unity linguist-generated=true

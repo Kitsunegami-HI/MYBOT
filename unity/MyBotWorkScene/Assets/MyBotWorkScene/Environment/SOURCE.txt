@@ -1,0 +1,8 @@
+Sci-Fi Command Bridge v2
+Author: tevy
+Source: https://tevy.dev/models/scifi-bridge-room
+Download: https://tevy.dev/models/scifi-bridge-room/v2/lod0.glb
+License: CC0 1.0 Universal
+https://creativecommons.org/publicdomain/zero/1.0/
+Retrieved: 2026-12-07
+SHA256: 4579803cd64aa9226c9d68cd6ea4cd739b68f10fbe390115a3e426caa4d551df

@@ -6,6 +6,14 @@
 
 ## 任务生命周期
 
+工作模式包含一个可交互的三维智能中枢：使用人物设置中选择的原有 VRM，中央投影平台、环绕光环、全息控制台、神经网络背景和粒子均在浏览器本地渲染。采用深蓝与冰蓝光效；全息屏幕显示当前选中任务的状态、目标、计划步骤和真实工具调用次数，不会因为展示场景额外调用 AI。提供全景、近景、复位与任务输入入口，支持拖动环顾和滚轮缩放；环境动态效果遵循系统的减少动态效果偏好。
+
+场景只在首次进入工作模式时载入；切换功能页或页面进入后台后暂停渲染。普通总览保留原有的人物预览，主 AI 聊天和子 AI 工作的路由不变。场景读取同一份人物模型路径，修改人物设置后同步更新。加载失败时可重新加载；即使场景不可用，任务表单和执行记录仍可使用。
+
+人物面前另有透明悬浮屏和键盘：排队、规划时看屏阅读，执行时抬手输入并交替敲击，复核时查看结果，结束后平滑回到待命。手臂动作使用人物骨骼和双骨骼 IK，不修改 VRM 文件；近期收到 VMC 动捕时优先保留外部姿态。减少动态效果开启时保留静态工作姿势，停用敲击和环境动画。
+
+「预览动作」播放 18 秒的阅读、输入与查看动作，可随时停止；页面明确显示预览提示，不创建任务或调用 AI。实际任务开始或切换功能页时停止预览。
+
 `queued → planning → running → verifying → completed / needs_attention`
 
 异常进入 `failed`，主动取消进入 `cancelled`。页面展示简短计划、工具记录、文件检查、复核说明和产物下载；不展示模型的内部推理字段。切换到普通聊天不会改变普通消息的处理方式，已经提交的任务继续运行，可回到任务记录中取消。
@@ -45,6 +53,7 @@ work_mode:
 | 接口 | 用途 |
 | --- | --- |
 | `GET /api/work/tasks` | 获取模型配置状态与任务列表 |
+| `GET /api/work/scene` | 判断完整 Unity Web 构建是否已就绪；未就绪时使用基础场景 |
 | `POST /api/work/tasks` | 提交 `{"mode":"work","goal":"任务目标"}`，返回 202 |
 | `GET /api/work/tasks/{id}` | 读取任务状态、事件和结果 |
 | `POST /api/work/tasks/{id}/cancel` | 取消任务 |
@@ -57,3 +66,15 @@ work_mode:
 `core/workflow.py` 中的 `task_tools(workspace)` 同时返回工具元数据和可调用函数；新增工具必须在两者中显式注册，支持同步和异步函数。保持工具结果可核实，异步外部动作不能仅凭「已发送」就声称执行成功。
 
 离线测试：`python -m unittest discover -s tests -v`。测试使用模型替身驱动真实的执行器与文件工具，覆盖协议上下文、聊天隔离、文件检查、越界路径、模拟数据、取消、超时、重启、鉴权和下载。实际模型的任务质量仍需使用用户自己的 LLM 配置验证。
+
+## Unity 工作场景
+
+Unity 工程位于 `unity/MyBotWorkScene`，使用 Unity 6000.3.13f1 和 URP。保存的场景为 `Assets/Scenes/MyBotCore.unity`。房间、投影平台、光环、悬浮屏幕和键盘由工程自身生成，新增场景素材费用为 0。中文字体使用 Noto Sans CJK SC（OFL）；VRM 加载使用 UniVRM 0.131.4（MIT）。原版 Chocolat 文件按原作者许可保留为本机私有资源，不随本工程代码发布。
+
+人物包含待命呼吸与眨眼、规划读屏、双手键入、复核点按四种姿态。任务状态通过同源 iframe 消息传入 Unity，不产生额外 AI 请求。使用官方 Animation Rigging 1.4.1，在载入人物后绑定左右臂的 Two Bone IK、手掌目标和肘部引导点，并保留原始身体站姿。双手五指的 30 个关节独立弯曲；输入节奏包含停顿、转腕和抬掌，视线先于双臂转向，任务结束后缓动回到待命位置。`AgentScripts/CheckWorkMotion.cs` 和 `CheckWorkIk.cs` 为独立验证脚本，不进入 Player。
+
+透明屏幕每次轮询随所选任务更新：工作阶段、目标与计划、工具开始/完成/异常、调用次数、复核摘要和停止原因。场景只接收最近 8 条事件的展示字段，不接收完整工具输出。后端未记录逐步完成状态，因此屏幕不推测步骤完成比例。动作预览的文字同步切换规划、执行和复核，并明确标注演示；`AgentScripts/CheckWorkHud.cs` 检查实际 HUD 状态与文字，运行前进入 Play Mode。
+
+浏览器入口为 `/unity-scene`。构建目录为 `static/unity-work/`，`tools/finalize_unity_web.py` 检查完整文件后原子写入 `manifest.json`；只有构建完整时，工作模式才使用 Unity。服务器为压缩文件设置 `Content-Encoding: gzip`，为 WebAssembly 设置 `Content-Type: application/wasm`。不支持 WebGL 2、载入失败或超时后，可选择「切换简洁场景」，任务表单与记录仍可使用。简洁工作场景通过独立的 `/work-scene` 页面载入；`/vrm` 和 `/vrm-viewer` 保留原有的五元音口型、动作标签及调试面板。
+
+重新生成：在 Unity CLI 连接该工程后运行 `AgentScripts/Build.cs` 的 `Build.All` 和 `Build.WebSettings`，切换到 WebGL 构建目标，使用保存的场景列表构建到仓库的 `static/unity-work` 绝对路径。构建成功后，在仓库根目录运行 `python tools/finalize_unity_web.py`。机器需安装与编辑器完全匹配的 Web Build Support；首次添加模块后重启编辑器。构建产物在 Git 中忽略。

@@ -38,6 +38,7 @@ app = FastAPI(title="MyBot 控制面板")
 from core.auth import AuthMiddleware, LOGIN_PAGE, get_admin_token, session_cookie_header, verify_login_token
 get_admin_token()
 app.add_middleware(AuthMiddleware)
+from core.work_scene import BUILD_ROOT, UnityWebStaticFiles, unity_build_status
 CONFIG_PATH = Path("config/agents.yaml")
 log_messages = []
 bot: Bot = None
@@ -64,6 +65,23 @@ def get_work_backend(reload=False):
 class WorkRequest(BaseModel):
     mode: Literal["work"]
     goal: str = Field(min_length=1, max_length=6000)
+
+
+@app.get("/api/work/scene")
+async def work_scene_status():
+    return unity_build_status()
+
+
+@app.get("/unity-scene", response_class=HTMLResponse)
+async def unity_scene_page():
+    return HTMLResponse(Path("templates/unity_scene.html").read_text(encoding="utf-8"),
+                        headers={"Cache-Control": "no-store"})
+
+
+@app.get("/work-scene", response_class=HTMLResponse)
+async def basic_work_scene_page():
+    return HTMLResponse(Path("templates/basic_work_scene.html").read_text(encoding="utf-8"),
+                        headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/work/tasks")
@@ -132,6 +150,8 @@ async def stop_work_tasks():
         await _work_manager.shutdown()
 
 os.makedirs("static", exist_ok=True)
+BUILD_ROOT.mkdir(parents=True, exist_ok=True)
+app.mount("/static/unity-work", UnityWebStaticFiles(directory=str(BUILD_ROOT)), name="unity-work")
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
 stats = {
