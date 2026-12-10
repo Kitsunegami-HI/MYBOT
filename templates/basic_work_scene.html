@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MyBot · VRM 展示</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; color-scheme: dark; }
+    body { background: radial-gradient(ellipse at 50% 80%, #35372e, #191b1b 70%); color: #eceee8; font: 14px 'Segoe UI','Microsoft YaHei',sans-serif; }
+    body.embedded { background: transparent; }
+    canvas { display: block; width: 100%; height: 100%; outline: none; touch-action: none; }
+    #info { position: absolute; top: 18px; left: 18px; right: 18px; pointer-events: none; display: flex; gap: 12px; align-items: center; }
+    #info strong { background: #eddf4b; color: #191b1b; padding: 8px 12px; letter-spacing: .08em; }
+    #status { padding: 8px 12px; background: #1b1d1de8; border: 1px solid #ffffff25; }
+    .embedded #info { display: none; }
+    #help { position: absolute; bottom: 18px; left: 50%; transform: translateX(-50%); color: #b7bab2; white-space: nowrap; }
+    .embedded #help { display: none; }
+  </style>
+  <script type="importmap">
+  {"imports": {
+    "three": "/static/vendor/three/three.module.js",
+    "three/addons/": "/static/vendor/three/addons/",
+    "@pixiv/three-vrm": "/static/vendor/three-vrm/three-vrm.module.js"
+  }}
+  </script>
+</head>
+<body>
+  <div id="info"><strong>MYBOT / VRM</strong><span id="status" role="status">正在准备渲染器…</span></div>
+  <div id="help">拖动旋转 · 滚轮缩放 · 右键平移</div>
+  <script type="module" src="/static/ui/basic-work-scene.js?v=20261210"></script>
+</body>
+</html>

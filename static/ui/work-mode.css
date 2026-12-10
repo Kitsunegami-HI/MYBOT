@@ -1,5 +1,31 @@
 .work-mode-banner { display:flex; align-items:center; justify-content:space-between; gap:18px; padding:14px 18px; border:1px solid #eddf4b45; background:#eddf4b08; margin-bottom:20px; }
 .work-mode-banner strong { color:var(--accent); font-size:14px; }.work-mode-banner p { color:var(--text2); font-size:13px; margin-top:4px; }
+.work-studio { position:relative; height:clamp(440px,38vw,600px); min-width:0; overflow:hidden; border:1px solid #6fbfee50; background:#080f22; margin-bottom:20px; isolation:isolate; box-shadow:inset 0 0 80px #4d9eff0b,0 12px 45px #0003; }
+.work-studio iframe { display:block; width:100%; height:100%; border:0; }
+.work-studio::before { content:''; position:absolute; inset:0; pointer-events:none; background:linear-gradient(180deg,#080f227d,transparent 25%,transparent 68%,#080f22c9),linear-gradient(90deg,#080f2250,transparent 45%); z-index:1; }
+.work-studio-heading { position:absolute; left:25px; top:23px; z-index:2; pointer-events:none; }
+.work-studio-kicker { font:12px var(--mono); color:#80d9ff; letter-spacing:.18em; }
+.work-studio-heading h2 { font-size:23px; font-weight:500; margin:5px 0; letter-spacing:.04em; }
+.work-studio-heading p { color:#a9bfd9; font-size:14px; }.work-studio-heading p span { color:#8ccaff; margin:0 6px; }
+.work-studio-task { position:absolute; left:25px; bottom:28px; z-index:2; max-width:55%; pointer-events:none; }
+.studio-status { display:inline-block; padding:3px 10px; border:1px solid #72daff70; color:#90e0ff; background:#0c1933cc; font-size:14px; }
+.work-studio-task p { margin:9px 0 4px; font-size:17px; max-width:400px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.work-studio-task small { font-size:13px; color:#bdcbc7; }
+.work-studio[data-work-status=completed] .studio-status { color:#b4d9a5; border-color:#b4d9a5; }
+.work-studio:is([data-work-status=failed],[data-work-status=needs_attention]) .studio-status { color:#ef947a; border-color:#ef947a; }
+.work-studio-controls { position:absolute; right:24px; bottom:30px; z-index:2; display:flex; gap:6px; padding:5px; border:1px solid #72daff45; background:#09192cd9; backdrop-filter:blur(10px); }
+.work-studio-controls button { padding:8px 13px; font-size:14px; border:1px solid transparent; background:none; color:#c8d4d0; }
+.work-studio-controls button:hover { color:#b7eaff; background:#72daff12; }.work-studio-controls [aria-pressed=true] { border-color:#72daff70; color:#90e0ff; }
+.work-studio-controls .studio-new-task { background:#96dfff; color:#0a192d; border-color:#c4f3ff; }.work-studio-controls .studio-new-task:hover { background:#c1eeff; color:#0a192d; }
+.work-studio-hint { position:absolute; right:27px; top:69px; color:#adbfbc; font-size:12px; pointer-events:none; z-index:2; }
+.work-studio-preview { position:absolute; right:24px; top:24px; z-index:2; padding:7px 12px; border:1px solid #72daff65; color:#a5e6ff; background:#0a1934bd; font-size:14px; }
+.work-studio-preview[aria-pressed=true] { background:#174165; border-color:#a5e6ff; }.work-studio-preview:disabled { cursor:default; }
+@media(max-width:500px) { .work-studio-preview { top:111px; right:17px; padding:5px 9px; font-size:13px; } }
+.work-studio-loading { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:17px; background:#080f22f0; z-index:3; color:#c5d8eb; font-size:15px; text-align:center; padding:24px; }
+.work-studio-loading button { display:none; background:none; border:1px solid #eddf4b80; color:#eddf4b; padding:8px 15px; }
+.work-studio[data-scene-state=ready] .work-studio-loading { display:none; }.work-studio[data-scene-state=error] .work-studio-loading button { display:block; }
+@media(max-width:900px) { .work-studio { height:470px; }.work-studio-heading h2 { font-size:20px; }.work-studio-hint { display:none; }.work-studio-controls { bottom:20px; right:18px; }.work-studio-task { bottom:85px; max-width:85%; } }
+@media(max-width:500px) { .work-studio { height:540px; }.work-studio-heading { top:19px; left:18px; }.work-studio-heading h2 { font-size:19px; }.work-studio-heading p { font-size:13px; }.work-studio-task { left:18px; top:112px; bottom:auto; max-width:calc(100% - 36px); }.work-studio-task p { font-size:15px; }.work-studio-controls { left:16px; right:16px; justify-content:space-between; }.work-studio-controls button { padding:8px 11px; }.work-studio-controls .studio-new-task { margin-left:auto; } }
 .work-layout { display:grid; grid-template-columns:230px minmax(0,1fr); gap:20px; }
 .work-history { align-self:start; padding:18px 14px; }.work-history-head { display:flex; align-items:center; justify-content:space-between; margin-bottom:18px; }.work-history h2 { font-size:15px; }
 .work-task-list { display:flex; flex-direction:column; gap:9px; max-height:680px; overflow:auto; }

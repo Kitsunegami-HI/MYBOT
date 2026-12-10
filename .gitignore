@@ -95,5 +95,8 @@ plugins/storage/
 plugins/configs/
 static/minecraft/packs/
 config/*.tmp
+/static/unity-work/
+/.playwright-cli/
+/output/
 # 本地一次性补丁脚本（常含本机绝对路径）
 _patch_*.py

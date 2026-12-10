@@ -36,6 +36,7 @@ function switchTab(tab,button){
     document.getElementById('pageEyebrow').textContent=pages[tab][1];
     history.replaceState(null,'','#'+tab);
     viewerCommand('pause',tab!=='dashboard');
+    if(typeof setWorkSceneActive==='function')setWorkSceneActive(tab==='work');
     if(tab==='plugins')poll(loadPluginCards);
     if(tab==='stats')poll(loadStats);
     if(tab==='logs')poll(loadLogs);
@@ -69,6 +70,7 @@ function setModelPath(path,force=false){
     }
     if(activeModelPath===url.pathname&&!force)return;
     activeModelPath=url.pathname;
+    if(typeof syncWorkSceneModel==='function')syncWorkSceneModel(url.pathname,force);
     document.querySelector('[aria-label="独立打开模型展示"]').href='/vrm-viewer?model='+encodeURIComponent(url.pathname);
     document.getElementById('avatarName').textContent=decodeURIComponent(url.pathname.split('/').pop()).replace(/\.vrm$/i,'');
     updateModelState('loading','正在载入 VRM 人物…');

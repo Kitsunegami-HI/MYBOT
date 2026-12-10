@@ -1,0 +1,6 @@
+{
+  "name": "MyBot.WorkScene",
+  "rootNamespace": "MyBot.WorkScene",
+  "references": ["Unity.TextMeshPro", "Unity.ugui", "Unity.InputSystem", "Unity.Animation.Rigging", "UniGLTF", "UniGLTF.Utils", "VRM10", "VrmLib"],
+  "autoReferenced": true
+}
