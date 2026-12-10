@@ -9,11 +9,14 @@ import tempfile
 import importlib
 import asyncio
 import threading
+import time
+import secrets
+from collections import OrderedDict
 from datetime import datetime
 from pathlib import Path
 from fastapi import FastAPI, Request, File, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 from typing import Literal
 from fastapi.staticfiles import StaticFiles
@@ -420,8 +423,8 @@ def _animation_table(vrm_cfg: dict = None) -> dict:
         if isinstance(v, dict) and (v.get("file") or v.get("procedural")):
             table[str(k)] = {**table.get(str(k), {}), **v}
     fallback = vrm_cfg.get("procedural_fallback") or {}
-    for pid in ("wave", "nod", "shake"):
-        table.setdefault(pid, {"procedural": pid, "loop": False})
+    for pid in ("wave", "nod", "shake", "think"):
+        table.setdefault(pid, {"procedural": pid, "loop": pid == "think"})
     out = {}
     for k, v in table.items():
         loop = bool(v.get("loop", k == "idle"))
@@ -437,6 +440,33 @@ def _animation_table(vrm_cfg: dict = None) -> dict:
 @app.get("/api/avatar/animations")
 async def get_avatar_animations():
     return _animation_table()
+
+
+# ---------- 浏览器端口型：TTS 音频临时托管 ----------
+# lipsync.web_mode: browser 时，服务端每念一段就把音频放在这里，VRM 页面下载后用 Web Audio 做五元音分析。
+TTS_AUDIO_TTL = 120.0
+TTS_AUDIO_MAX = 8
+tts_audio_store: "OrderedDict[str, tuple]" = OrderedDict()
+
+
+def register_tts_audio(data: bytes, mime: str = "audio/mpeg") -> str:
+    """登记一段 TTS 音频，返回网页可访问的地址。只保留最近几段，过期自动清理"""
+    now = time.time()
+    for k in [k for k, v in tts_audio_store.items() if now - v[2] > TTS_AUDIO_TTL]:
+        tts_audio_store.pop(k, None)
+    while len(tts_audio_store) >= TTS_AUDIO_MAX:
+        tts_audio_store.popitem(last=False)
+    aid = secrets.token_urlsafe(16)
+    tts_audio_store[aid] = (bytes(data), mime, now)
+    return "/api/avatar/tts_audio/" + aid
+
+
+@app.get("/api/avatar/tts_audio/{aid}")
+async def get_tts_audio(aid: str):
+    item = tts_audio_store.get(aid)
+    if not item or time.time() - item[2] > TTS_AUDIO_TTL:
+        return JSONResponse({"error": "音频不存在或已过期"}, status_code=404)
+    return Response(content=item[0], media_type=item[1], headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/avatar/status")
@@ -953,6 +983,23 @@ def _vrm_page_config(for_obs: bool) -> dict:
         "exprSwitchSpeed": v["expression_switch_speed"], "exprFadeSpeed": v["expression_fade_speed"],
         "exprHold": st["expression"]["hold"], "exprTail": st["expression"]["tail"],
         "page": "obs" if for_obs else "viewer",
+        # 动作标签 / 思考动作
+        "actionTags": v.get("action_tags") or {},
+        "thinkingAnimation": v.get("thinking_animation") or "",
+        # 眨眼 / 视线
+        "autoBlink": v["auto_blink"], "doubleBlinkChance": v["double_blink_chance"],
+        "saccade": v["saccade"], "saccadeInterval": v["saccade_interval"], "saccadeRange": v["saccade_range"],
+        "lookAtSpeed": v["look_at_speed"], "mouseIdleReturn": v["mouse_idle_return"],
+        # 浏览器端五元音口型（参数与服务端 lipsync 段共用）
+        "lipsync": {
+            "mode": st["lipsync"]["web_mode"],
+            "volume": v["browser_audio_volume"], "fftSize": v["lipsync_fft_size"],
+            "gain": st["lipsync"]["gain"], "minOpen": st["lipsync"]["min_open"],
+            "noiseFloorDb": st["lipsync"]["noise_floor_db"], "dynamicRangeDb": st["lipsync"]["dynamic_range_db"],
+            "attack": st["lipsync"]["attack"], "release": st["lipsync"]["release"],
+            "useVowels": st["lipsync"]["use_vowels"], "formantScale": st["lipsync"]["formant_scale"],
+            "vowelSharpness": st["lipsync"]["vowel_sharpness"], "vowelSmoothing": st["lipsync"]["vowel_smoothing"],
+        },
     }
 
 

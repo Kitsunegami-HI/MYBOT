@@ -112,3 +112,18 @@
 3. 让 AI 说一段话：嘴和声音不同步就调 `lipsync.audio_latency`；张嘴太小或太大就调 `gain` / `dynamic_range_db`。
 4. 表情太凶或太淡：调 `expression_weights` 和 `talking_expression_scale`；切换太快或太慢：调 `expression_*_speed` 和 `hold`。
 5. 打开 `/api/avatar/status`（需要登录控制台），确认没有发送错误、网页端没有缺失项。
+
+## 五元音口型、动作标签、视线与思考动作（2026-12）
+
+参考 pixiv/three-vrm、hecomi/uLipSync、mrxz/wLipSync、tegnike/aituber-kit、moeru-ai/airi 的做法：
+
+- **浏览器五元音口型**（`lipsync.web_mode: browser`，默认）：每段 TTS 音频会经 `/api/avatar/tts_audio/<一次性令牌>`
+  发给 VRM 页面，页面用 Web Audio `AnalyserNode` 取频谱，估计共振峰 F1/F2 并与 a/i/u/e/o 典型值比较得到五个元音权重，
+  音量只决定张嘴幅度（`static/ui/vowel-lipsync.js`）。本机与网页约定同一开始时刻（`browser_lead`），默认网页静音只做分析。
+  浏览器禁止音频或下载失败时自动退回服务端推送的权重。
+- **动作标签**：AI 回复里的 `[wave]`、`[nod]` 等按 `vrm.action_tags` 查表得到动作 ID，在念到那一段时播放；
+  标签不会被 TTS 念出来，也不会出现在聊天/弹幕文字里。只有登记过的标签会被处理。
+- **思考动作**：等 AI 回复期间推送 `{"type":"thinking"}`，网页播放 `vrm.thinking_animation`（默认程序化 `think`）。
+- **视线 / 眨眼**：`look_at_speed`、`mouse_idle_return`、`saccade*`、`auto_blink`、`double_blink_chance`。
+
+所有新配置项都在 `config/avatar_config.yaml` 里有注释；填错只会在日志里警告并使用默认值。

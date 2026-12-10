@@ -25,17 +25,21 @@
   <div id="diag" class="warn"></div>
   <div class="row" id="anims"></div>
   <div class="row" id="exprs"></div>
-  <div class="row"><button id="lipTest">口型测试</button> <button id="blinkTest">眨眼</button></div>
+  <div class="row"><button id="lipTest">口型测试</button> <button id="blinkTest">眨眼</button> <button id="thinkTest">思考</button></div>
+  <div id="lipInfo"></div>
   <details>
     <summary>用法</summary>
     <div>· 本页 /vrm-viewer 用于调试；OBS 请添加浏览器源 <b>/vrm</b>（透明背景，需 vrm.enabled: true）。</div>
     <div>· URL 参数：?model=/static/vrm/xx.vrm &amp;scale=1.2 &amp;yOffset=-0.1 &amp;ui=0</div>
     <div>· 按钮带 * 的动作缺少文件，正在用程序化动作代替。</div>
+    <div>· AI 回复里的 [wave]、[nod] 等动作标签按 vrm.action_tags 查表播放；等回复时播放 vrm.thinking_animation。</div>
+    <div>· 口型来源显示在第一行：「浏览器五元音」= 本页用 Web Audio 分析 TTS；「服务端」= 用服务端推来的权重。</div>
     <div>· 黄色提示里列出的缺失表情可在 vrm.expression_names / expression_fallback 中配置。</div>
     <div>· 全部配置见 docs/AVATAR_CONFIG.md，接口见 docs/AVATAR_API.md。</div>
   </details>
 </div>
 <div id="fatal"></div>
+<script src="/static/ui/vowel-lipsync.js"></script>
 
 <script>
 // 前端库地址由服务端按配置注入（本地 static/lib 优先，否则 CDN）。直接打开静态文件时使用 CDN。
@@ -89,6 +93,10 @@ const CFG = Object.assign({
   talkingExpressionScale: 0.7, relaxOverrides: true, jawFallback: true, jawMaxAngle: 0.25,
   blinkInterval: [2.0, 5.5], blinkDuration: 0.16, visemeAttack: 35, visemeRelease: 18, visemeTimeout: 0.3,
   exprSwitchSpeed: 7, exprFadeSpeed: 4, exprHold: 4.0, exprTail: 1.5,
+  actionTags: {}, thinkingAnimation: 'think',
+  autoBlink: true, doubleBlinkChance: 0.12, saccade: true, saccadeInterval: [0.6, 2.4], saccadeRange: 0.06,
+  lookAtSpeed: 8, mouseIdleReturn: 3,
+  lipsync: { mode: 'browser' },
 }, injected || {});
 const qs = new URLSearchParams(location.search);
 for (const k of ['scale', 'xOffset', 'yOffset', 'crossfade', 'talkingExpressionScale']) if (qs.has(k)) CFG[k] = parseFloat(qs.get(k));
@@ -134,8 +142,23 @@ scene.add(dirLight, new THREE.AmbientLight(0xffffff, 0.6 * CFG.lightIntensity));
 const lookTarget = new THREE.Object3D();
 scene.add(lookTarget);
 const mouse = new THREE.Vector2();
-addEventListener('mousemove', (e) => mouse.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1));
+let mouseAt = -1e9;
+addEventListener('pointermove', (e) => {
+  mouse.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+  mouseAt = performance.now() / 1000;
+}, { passive: true });
 const lookMode = CFG.lookAt === 'auto' ? (CFG.showUi ? 'mouse' : 'camera') : CFG.lookAt;
+// 视线：目标点平滑移动 + 待机眼动（参考 moeru-ai/airi）
+const gazeGoal = new THREE.Vector3(), saccade = new THREE.Vector3();
+let nextSaccade = 0, gazeInit = false;
+let thinking = false;
+// 浏览器端五元音口型
+const LIP = window.MyBotVowelLipSync;
+const browserLip = (LIP && CFG.lipsync && CFG.lipsync.mode === 'browser') ? new LIP.AudioLipSync(CFG.lipsync) : null;
+let lipSource = browserLip ? '服务端（等待第一段语音）' : '服务端';
+const showLip = (t) => { lipSource = t || lipSource; if ($('lipInfo')) $('lipInfo').textContent = '口型来源：' + lipSource; };
+if (browserLip) browserLip.onBlocked = () => showLip('服务端（浏览器禁止音频，点一下页面即可启用五元音分析）');
+showLip();
 
 // ---------- 状态 ----------
 let vrm = null, mixer = null, ws = null;
@@ -233,7 +256,9 @@ async function loadModel() {
   vrm = v;
   mixer = new THREE.AnimationMixer(v.scene);
   mixer.addEventListener('finished', (e) => {
-    if (e.action === currentAction && currentAnimId !== CFG.idle) playAnimation(CFG.idle);
+    if (e.action !== currentAction || currentAnimId === CFG.idle) return;
+    const th = thinking && CFG.thinkingAnimation && animTable[CFG.thinkingAnimation] ? CFG.thinkingAnimation : null;
+    playAnimation(th && currentAnimId !== th ? th : CFG.idle);
   });
   analyseModel(v);
   diag.model_loaded = true;
@@ -280,7 +305,7 @@ function getClip(url) {
 
 // ---------- 动作 ----------
 function startProcedural(name, loop) {
-  const durations = { idle: Infinity, wave: 2.6, nod: 1.4, shake: 1.6, dance: 8 };
+  const durations = { idle: Infinity, wave: 2.6, nod: 1.4, shake: 1.6, dance: 8, think: Infinity };
   if (!(name in durations)) name = 'idle';
   if (currentAction) { currentAction.fadeOut(0.2); currentAction = null; }
   procedural = { name, start: clock.elapsedTime, duration: loop ? Infinity : durations[name] };
@@ -288,6 +313,11 @@ function startProcedural(name, loop) {
 
 async function playAnimation(id) {
   if (!vrm || !mixer) return;
+  if (!animTable[id] && CFG.actionTags) {
+    // 允许直接传动作标签（[wave] / wave），按 vrm.action_tags 查表
+    const tag = String(id).replace(/^\[|\]$/g, '').trim().toLowerCase();
+    if (CFG.actionTags[tag]) id = CFG.actionTags[tag];
+  }
   let entry = animTable[id];
   if (!entry) {
     console.warn('未知动作：', id, '（在 vrm.animations 中配置）');
@@ -351,6 +381,14 @@ function applyProcedural(t) {
     case 'shake':
       set('head', 0, k * Math.sin(p * 10) * 0.3, 0);
       break;
+    case 'think':
+      // 思考：歪头、低头看一侧、右手抬到下巴附近
+      set('head', -k * 0.06 + Math.sin(p * 0.8) * 0.02, k * 0.12, k * 0.14);
+      set('neck', 0, k * 0.05, k * 0.04);
+      set('rightUpperArm', 0, k * 0.5, 1.2 - k * 0.55);
+      set('rightLowerArm', 0, 0.2 + k * 2.1, 0);
+      set('rightHand', k * 0.3, 0, 0);
+      break;
     case 'dance': {
       const b = p * Math.PI * 2 * 1.1;
       set('hips', 0, k * Math.sin(b / 2) * 0.2, k * Math.sin(b) * 0.06);
@@ -363,7 +401,7 @@ function applyProcedural(t) {
   }
   if (p > procedural.duration) {
     procedural = null;
-    if (currentAnimId !== CFG.idle) playAnimation(CFG.idle);
+    if (currentAnimId !== CFG.idle) playAnimation(thinking && CFG.thinkingAnimation && animTable[CFG.thinkingAnimation] ? CFG.thinkingAnimation : CFG.idle);
   }
 }
 
@@ -403,7 +441,9 @@ function applyMouth(em, values) {
 function updateFace(dt) {
   const em = vrm.expressionManager;
   const t = now();
-  if (t - visLastUpdate > CFG.visemeTimeout) for (const k of VISEMES) visTarget[k] = 0;
+  const bw = browserLip ? browserLip.sample(dt) : null;
+  if (bw) { for (const k of VISEMES) visTarget[k] = bw[k]; visLastUpdate = t; }
+  else if (t - visLastUpdate > CFG.visemeTimeout) for (const k of VISEMES) visTarget[k] = 0;
   let talking = false;
   const mouth = {};
   for (const k of VISEMES) {
@@ -426,14 +466,15 @@ function updateFace(dt) {
   // 眨眼：快闭慢睁；笑眼时削弱
   let blink = 0;
   blinkT += dt;
-  if (blinkPhase < 0 && blinkT > nextBlink) { blinkPhase = 0; blinkT = 0; }
+  if (blinkPhase < 0 && blinkT > nextBlink && (CFG.autoBlink || nextBlink < 0)) { blinkPhase = 0; blinkT = 0; }
   if (blinkPhase >= 0) {
     blinkPhase += dt / CFG.blinkDuration;
     blink = blinkPhase < 0.35 ? blinkPhase / 0.35 : Math.max(0, 1 - (blinkPhase - 0.35) / 0.65);
     if (blinkPhase >= 1) {
       blinkPhase = -1;
       const [lo, hi] = CFG.blinkInterval;
-      nextBlink = Math.random() < 0.12 ? 0.2 : lo + Math.random() * (hi - lo);
+      nextBlink = Math.random() < CFG.doubleBlinkChance ? 0.2 : lo + Math.random() * (hi - lo);
+      if (thinking) nextBlink *= 1.5;          // 思考时眨得少一些
     }
   }
   blink *= 1 - Math.max(exprValue.happy, exprValue.relaxed);
@@ -448,7 +489,16 @@ let mocapClear = null;
 function onMessage(data) {
   if (!vrm) return;
   switch (data.type) {
+    case 'tts_audio':
+      if (browserLip && data.url) {
+        browserLip.play(data.url, data.start_at).then((ok) => showLip(ok ? '浏览器五元音（Web Audio）' :
+          (browserLip.blocked ? null : '服务端（浏览器分析失败：' + (browserLip.lastError || '音频已过时') + '）')));
+      }
+      break;
+    case 'thinking': setThinking(!!data.value); break;
+    case 'action': playAnimation(String(data.tag || data.name || '')); break;
     case 'lipsync': {
+      if (browserLip && browserLip.active) break;      // 浏览器正在自己分析：忽略服务端权重
       const w = data.weights || {};
       for (const k of VISEMES) visTarget[k] = Math.max(0, Math.min(1, +w[k] || 0));
       visLastUpdate = now();
@@ -504,6 +554,36 @@ $('lipTest').onclick = () => {
   }, 180);
 };
 $('blinkTest').onclick = () => { blinkPhase = 0; };
+$('thinkTest').onclick = () => setThinking(!thinking);
+
+// 等 AI 回复时的思考动作；回复开始后回到待机（若期间 AI 触发了别的动作就不打断它）
+function setThinking(on) {
+  if (thinking === on) return;
+  thinking = on;
+  const th = CFG.thinkingAnimation;
+  if (!th || !animTable[th]) return;
+  if (on && (currentAnimId === CFG.idle || currentAnimId == null)) playAnimation(th);
+  else if (!on && currentAnimId === th) playAnimation(CFG.idle);
+}
+
+function updateGaze(dt) {
+  const t = now();
+  if (lookMode === 'none') return;
+  const followMouse = lookMode === 'mouse' && (CFG.mouseIdleReturn <= 0 || t - mouseAt < CFG.mouseIdleReturn);
+  if (followMouse) gazeGoal.set(mouse.x * 0.8, 1.3 + mouse.y * 0.4, 2.0);
+  else gazeGoal.copy(camera.position);
+  if (thinking) gazeGoal.add(new THREE.Vector3(0.35, 0.3, 0));   // 思考时看向斜上方
+  if (CFG.saccade && t > nextSaccade) {
+    const r = CFG.saccadeRange, [lo, hi] = CFG.saccadeInterval;
+    saccade.set((Math.random() * 2 - 1) * r, (Math.random() * 2 - 1) * r * 0.6, 0);
+    nextSaccade = t + lo + Math.random() * (hi - lo);
+  }
+  if (CFG.saccade) gazeGoal.add(saccade);
+  if (!gazeInit) { lookTarget.position.copy(gazeGoal); gazeInit = true; }
+  // 眼动是“跳”过去的：眼动偏移用快速度，目标切换用 lookAtSpeed
+  const k = 1 - Math.exp(-CFG.lookAtSpeed * dt);
+  lookTarget.position.lerp(gazeGoal, k);
+}
 
 // ---------- 主循环 ----------
 function tick() {
@@ -515,8 +595,7 @@ function tick() {
       if (currentAction && !procedural) mixer.update(dt);
       else if (procedural || CFG.proceduralIdle) applyProcedural(clock.elapsedTime);
     }
-    if (lookMode === 'mouse') lookTarget.position.set(mouse.x * 0.8, 1.3 + mouse.y * 0.4, 2.0);
-    else if (lookMode === 'camera') lookTarget.position.copy(camera.position);
+    updateGaze(dt);
     updateFace(dt);
     vrm.update(dt);
   }
