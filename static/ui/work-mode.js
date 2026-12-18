@@ -39,12 +39,10 @@ function setWorkSceneActive(active){
 function updateWorkScene(task){
     workSceneState={id:task?.id||'',status:task?.status||'idle',goal:task?.goal||'',phase:task?.phase||'',plan:task?.plan||[],steps:task?.plan?.length||0,tools:task?.tool_calls||0,events:task?.events||[],verification:task?.verification||null,error:task?.error||'',configured:workConfigured};
     const studio=document.getElementById('workStudio');studio.dataset.workStatus=workSceneState.status;
-    document.getElementById('workSceneTaskStatus').textContent=workStatus[workSceneState.status]||'待命';
-    document.getElementById('workSceneGoal').textContent=workSceneState.goal||'等待你的下一个目标';
     const active=['queued','planning','running','verifying'].includes(workSceneState.status);
     if(active&&workActionPreview)stopWorkActionPreview();
     document.getElementById('workActionPreview').disabled=active;
-    document.getElementById('workSceneSummary').textContent=workActionPreview?'动作预览中 · 不会创建任务':task?`${workSceneState.steps} 个计划步骤 · ${workSceneState.tools} 次工具调用`:workConfigured?'子 AI 已就绪，可以开始工作':'配置子 AI 后即可开始任务';
+    updateWorkSceneViewSummary();
     workSceneCommand('work-state',{state:workSceneState});
 }
 function setWorkSceneView(view){
@@ -58,17 +56,20 @@ function stopWorkActionPreview(){
     workActionPreview=false;clearTimeout(workActionTimer);
     const button=document.getElementById('workActionPreview');if(button){button.textContent='预览动作';button.setAttribute('aria-pressed','false');}
     workSceneCommand('preview-action',{enabled:false});
+    updateWorkSceneViewSummary();
 }
 function toggleWorkActionPreview(){
-    if(workActionPreview){stopWorkActionPreview();updateWorkSceneViewSummary();return;}
+    if(workActionPreview){stopWorkActionPreview();return;}
     workActionPreview=true;
     const button=document.getElementById('workActionPreview');button.textContent='停止预览';button.setAttribute('aria-pressed','true');
-    document.getElementById('workSceneSummary').textContent='动作预览中 · 不会创建任务';
+    updateWorkSceneViewSummary();
     workSceneCommand('preview-action',{enabled:true});
-    workActionTimer=setTimeout(()=>{stopWorkActionPreview();updateWorkSceneViewSummary();},18000);
+    workActionTimer=setTimeout(stopWorkActionPreview,18000);
 }
 function updateWorkSceneViewSummary(){
-    document.getElementById('workSceneSummary').textContent=workSceneState.goal?`${workSceneState.steps} 个计划步骤 · ${workSceneState.tools} 次工具调用`:workConfigured?'子 AI 已就绪，可以开始工作':'配置子 AI 后即可开始任务';
+    document.getElementById('workSceneTaskStatus').textContent=workActionPreview?'演示中':workStatus[workSceneState.status]||'待命';
+    document.getElementById('workSceneGoal').textContent=workActionPreview?'规划 · 执行 · 复核':workSceneState.goal||'等待你的下一个目标';
+    document.getElementById('workSceneSummary').textContent=workActionPreview?'动作预览中 · 不会创建任务':workSceneState.id?`${workSceneState.steps} 个计划步骤 · ${workSceneState.tools} 次工具调用`:workConfigured?'子 AI 已就绪，可以开始工作':'配置子 AI 后即可开始任务';
 }
 function focusWorkGoal(){newWorkTask();document.getElementById('workGoal').scrollIntoView({block:'center',behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});}
 window.addEventListener('message',event=>{

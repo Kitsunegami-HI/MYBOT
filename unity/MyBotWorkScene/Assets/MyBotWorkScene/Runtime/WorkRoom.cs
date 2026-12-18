@@ -13,6 +13,19 @@ namespace MyBot.WorkScene
         public Transform[] animatedRings;
         [SerializeField] Renderer[] keys;
         MaterialPropertyBlock properties;
+        float[] pressedUntil;
+        public void PressKey(Vector3 fingertip)
+        {
+            if (reduceMotion || keys == null || pressedUntil == null) return;
+            int nearest = -1;
+            float distance = .068f * .068f;
+            for (int i = 0; i < keys.Length; ++i)
+            {
+                float sqr = (keys[i].transform.position - fingertip).sqrMagnitude;
+                if (sqr < distance) { distance = sqr; nearest = i; }
+            }
+            if (nearest >= 0) pressedUntil[nearest] = Time.time + .105f;
+        }
         public void Build()
         {
             if(architecture)
@@ -105,13 +118,13 @@ namespace MyBot.WorkScene
         static void RemoveCollider(GameObject go){var c=go.GetComponent<Collider>();if(!c)return;if(Application.isPlaying)Destroy(c);else DestroyImmediate(c);}
         void Update()
         {
-            if(reduceMotion)return;
-            if(animatedRings!=null)for(int i=0;i<animatedRings.Length;i++)if(animatedRings[i])animatedRings[i].Rotate(Vector3.forward,Time.deltaTime*(i==0?5:-1.5f),Space.Self);
+            if(!reduceMotion && animatedRings!=null)for(int i=0;i<animatedRings.Length;i++)if(animatedRings[i])animatedRings[i].Rotate(Vector3.forward,Time.deltaTime*(i==0?5:-1.5f),Space.Self);
             if(keys==null)return;
+            pressedUntil ??= new float[keys.Length];
             properties??=new MaterialPropertyBlock();
             for(int i=0;i<keys.Length;i++)
             {
-                bool press=session&&session.Activity=="typing"&&(i==((int)(Time.time*8)%32)||i==(((int)(Time.time*7)+17)%32));
+                bool press=!reduceMotion && Time.time < pressedUntil[i];
                 properties.SetColor("_BaseColor",press?WorkPalette.Ice*2:WorkPalette.Cyan*.5f);keys[i].SetPropertyBlock(properties);
             }
         }

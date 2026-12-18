@@ -18,6 +18,23 @@ async Task Check(WorkTask task,string activity,string status)
 }
 try
 {
+    var board = hud.activityLabel.rectTransform.parent;
+    var glass = GameObject.Find("FloatingMainDisplay").transform;
+    var widePosition = board.position;
+    var wideSize = hud.activityLabel.rectTransform.sizeDelta;
+    hud.orbit.Close();
+    await Task.Delay(180);
+    bool blocked = hud.orbit.StackPanels
+        ? board.position.y < 1.35f || hud.status.gameObject.activeInHierarchy
+        : board.position.x < .35f || hud.status.rectTransform.parent.position.x > -.35f;
+    if (blocked || Vector3.Distance(board.position, glass.position) > .01f)
+        throw new Exception("Close layout obstructs gestures or text is detached");
+    hud.orbit.Wide();
+    await Task.Delay(180);
+    if (Vector3.Distance(widePosition,board.position) > .001f ||
+        hud.activityLabel.rectTransform.sizeDelta != wideSize || !hud.clock.gameObject.activeInHierarchy)
+        throw new Exception("Wide layout was not restored");
+    checks.Add("view:close/wide");
     var task=new WorkTask{id="hud-test",status="queued",phase="planning",goal="整理项目文档",plan=Array.Empty<string>()};
     await Check(task,"任务已排队","已排队");
     task.status="planning";await Check(task,"拆解计划","规划中");

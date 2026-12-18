@@ -13,7 +13,8 @@ namespace MyBot.WorkScene
         public TMP_Text status, objective, connection, model, previewLabel, clock, activityLabel, plan, tools;
         public UnityEngine.UI.Button preview, wide, close, motion, quit;
         public TMP_Text motionLabel;
-        bool reduced;
+        bool reduced, closeLayout, stacked;
+        Action<bool> positionPanels;
         void Awake()
         {
             if(preview)preview.onClick.AddListener(session.TogglePreview);
@@ -21,6 +22,79 @@ namespace MyBot.WorkScene
             if(close)close.onClick.AddListener(orbit.Close);
             if(motion)motion.onClick.AddListener(ToggleMotion);
             if(quit)quit.onClick.AddListener(() => Application.Quit());
+            if (!activityLabel || !objective || !status || !clock) return;
+            // Keep the boards in world space so the orbit camera can pass around them.
+            var work = activityLabel.rectTransform.parent as RectTransform;
+            var mission = status.rectTransform.parent as RectTransform;
+            var system = clock.rectTransform.parent.gameObject;
+            var systemGlass = GameObject.Find("SystemPanelGlass");
+            var workGlass = GameObject.Find("FloatingMainDisplay");
+            var missionGlass = GameObject.Find("MissionPanelGlass");
+            if (!work || !mission || !workGlass || !missionGlass || !systemGlass) return;
+            var facing = Quaternion.Euler(0, WorkCamera.CloseYaw, 0);
+            var center = new Vector3(0, 1.045f, .105f);
+            positionPanels = PanelPose(work, workGlass.transform, center + facing * Vector3.right * .56f,
+                facing * Quaternion.Euler(0, -10, 0), new Vector2(490, 332), .00082f);
+            positionPanels += PanelPose(mission, missionGlass.transform, center + facing * Vector3.left * .58f,
+                facing * Quaternion.Euler(0, 10, 0), mission.sizeDelta, .00054f);
+            var title = (RectTransform)work.GetChild(0);
+            positionPanels += LabelPose(title, -23, 42);
+            positionPanels += LabelPose(activityLabel.rectTransform, -83, 93);
+            positionPanels += LabelPose(objective.rectTransform, -195, 116);
+            positionPanels += compact => {
+                system.SetActive(!compact);
+                systemGlass.SetActive(!compact);
+                mission.gameObject.SetActive(!stacked);
+                missionGlass.SetActive(!stacked);
+                title.gameObject.SetActive(!stacked);
+                if (!stacked) return;
+                // On portrait displays one short readout fits above the ears.
+                var top = new Vector3(0, 1.415f, .105f);
+                workGlass.transform.SetPositionAndRotation(top, facing);
+                workGlass.transform.localScale = new Vector3(.78f, .155f, .003f);
+                work.SetPositionAndRotation(top + facing * Vector3.forward * .004f, facing * Quaternion.Euler(0, 180, 0));
+                work.localScale = Vector3.one * .001f;
+                work.sizeDelta = new Vector2(780, 155);
+                activityLabel.rectTransform.anchoredPosition = new Vector2(24, -14);
+                activityLabel.rectTransform.sizeDelta = new Vector2(732, 48);
+                objective.rectTransform.anchoredPosition = new Vector2(24, -66);
+                objective.rectTransform.sizeDelta = new Vector2(732, 80);
+            };
+        }
+        // Cache the authored layout once. Switching back to wide restores it exactly.
+        static Action<bool> PanelPose(RectTransform canvas, Transform glass, Vector3 center,
+            Quaternion rotation, Vector2 dimensions, float scale)
+        {
+            var size = canvas.sizeDelta;
+            var textPose = new Pose(canvas.position, canvas.rotation);
+            var glassPose = new Pose(glass.position, glass.rotation);
+            var textScale = canvas.localScale;
+            var glassScale = glass.localScale;
+            // Transparent sorting by distance can put the portrait glass over its labels.
+            var readout = canvas.GetComponent<Canvas>();
+            int order = readout.sortingOrder;
+            var renderer = glass.GetComponent<Renderer>();
+            var panel = new MaterialPropertyBlock();
+            panel.SetFloat("_Readout", 1);
+            return compact => {
+                readout.sortingOrder = compact ? renderer.sortingOrder + 1 : order;
+                renderer.SetPropertyBlock(compact ? panel : null);
+                canvas.sizeDelta = compact ? dimensions : size;
+                canvas.localScale = compact ? Vector3.one * scale : textScale;
+                glass.localScale = compact ? new Vector3(dimensions.x * scale, dimensions.y * scale, glassScale.z) : glassScale;
+                glass.SetPositionAndRotation(compact ? center : glassPose.position, compact ? rotation : glassPose.rotation);
+                canvas.SetPositionAndRotation(compact ? center + rotation * Vector3.forward * .004f : textPose.position,
+                    compact ? rotation * Quaternion.Euler(0, 180, 0) : textPose.rotation);
+            };
+        }
+        static Action<bool> LabelPose(RectTransform label, float top, float height)
+        {
+            var size = label.sizeDelta;
+            var position = label.anchoredPosition;
+            return compact => {
+                label.sizeDelta = compact ? new Vector2(442, height) : size;
+                label.anchoredPosition = compact ? new Vector2(24, top) : position;
+            };
         }
         public void SetReducedMotion(bool value)
         {
@@ -38,6 +112,12 @@ namespace MyBot.WorkScene
         void Update()
         {
             if(!session)return;
+            if (orbit && (orbit.IsClose != closeLayout || orbit.StackPanels != stacked))
+            {
+                closeLayout = orbit.IsClose;
+                stacked = orbit.StackPanels;
+                positionPanels?.Invoke(closeLayout);
+            }
             var task=session.DisplayTask;
             if(status)status.text=(session.Previewing?"预览 · ":"")+WorkSession.StatusLabel(task.status);
             if(objective)objective.text=WorkScreenText.Line(task.goal,46);
