@@ -26,6 +26,49 @@
 .work-studio[data-scene-state=ready] .work-studio-loading { display:none; }.work-studio[data-scene-state=error] .work-studio-loading button { display:block; }
 @media(max-width:900px) { .work-studio { height:470px; }.work-studio-heading h2 { font-size:20px; }.work-studio-hint { display:none; }.work-studio-controls { bottom:20px; right:18px; }.work-studio-task { bottom:85px; max-width:85%; } }
 @media(max-width:500px) { .work-studio { height:540px; }.work-studio-heading { top:19px; left:18px; }.work-studio-heading h2 { font-size:19px; }.work-studio-heading p { font-size:13px; }.work-studio-task { left:18px; top:112px; bottom:auto; max-width:calc(100% - 36px); }.work-studio-task p { font-size:15px; }.work-studio-controls { left:16px; right:16px; justify-content:space-between; }.work-studio-controls button { padding:8px 11px; }.work-studio-controls .studio-new-task { margin-left:auto; } }
+/* Reserve a header above the close camera so the task never covers the face. */
+.work-studio[data-engine=unity]:has([data-work-view=close][aria-pressed=true])::before {
+    background:linear-gradient(180deg,#080f2255,transparent 18%,transparent 78%,#080f2280);
+}
+@media(max-width:900px) {
+    .work-studio[data-engine=unity]:has([data-work-view=close][aria-pressed=true]) {
+        display:grid;
+        grid-template-columns:minmax(0,1fr) auto;
+        grid-template-rows:auto minmax(0,1fr);
+        align-items:center;
+        background:#09192c;
+    }
+    .work-studio:has([data-work-view=close][aria-pressed=true])[data-engine=unity] iframe {
+        grid-area:2 / 1 / 3 / -1;
+        min-height:0;
+        border-top:1px solid #72daff45;
+    }
+    .work-studio[data-engine=unity]:has([data-work-view=close][aria-pressed=true]) .work-studio-heading { display:none; }
+    .work-studio[data-engine=unity]:has([data-work-view=close][aria-pressed=true]) .work-studio-task {
+        position:static;
+        grid-area:1 / 1;
+        display:grid;
+        grid-template-columns:auto minmax(0,1fr);
+        gap:4px 8px;
+        align-items:center;
+        max-width:none;
+        padding:10px 12px;
+    }
+    .work-studio[data-engine=unity]:has([data-work-view=close][aria-pressed=true]) .studio-status { font-size:12px; padding:2px 6px; }
+    .work-studio[data-engine=unity]:has([data-work-view=close][aria-pressed=true]) .work-studio-task p { margin:0; font-size:14px; }
+    .work-studio[data-engine=unity]:has([data-work-view=close][aria-pressed=true]) .work-studio-task small {
+        grid-column:1 / -1;
+        font-size:12px;
+        overflow:hidden;
+        text-overflow:ellipsis;
+        white-space:nowrap;
+    }
+    .work-studio[data-engine=unity]:has([data-work-view=close][aria-pressed=true]) .work-studio-preview {
+        position:static;
+        grid-area:1 / 2;
+        margin-right:12px;
+    }
+}
 .work-layout { display:grid; grid-template-columns:230px minmax(0,1fr); gap:20px; }
 .work-history { align-self:start; padding:18px 14px; }.work-history-head { display:flex; align-items:center; justify-content:space-between; margin-bottom:18px; }.work-history h2 { font-size:15px; }
 .work-task-list { display:flex; flex-direction:column; gap:9px; max-height:680px; overflow:auto; }

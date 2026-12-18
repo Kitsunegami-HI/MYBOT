@@ -5,6 +5,7 @@ Shader "MyBot/Hologram"
         [HDR] _Tint ("Tint", Color) = (0.15,0.55,1,1)
         _Opacity ("Opacity", Range(0,1)) = 0.13
         _ScanSpeed ("Scan speed", Float) = 0.12
+        _Readout ("High contrast readout", Range(0,1)) = 0
     }
     SubShader
     {
@@ -25,6 +26,7 @@ Shader "MyBot/Hologram"
             float4 _Tint;
             float _Opacity;
             float _ScanSpeed;
+            float _Readout;
             CBUFFER_END
             Varyings Vert(Attributes input)
             {
@@ -40,7 +42,14 @@ Shader "MyBot/Hologram"
                 float grid=step(.97,frac(input.uv.x*16))+step(.98,frac(input.uv.y*10));
                 float scan=pow(saturate(1-abs(frac(input.uv.y-_Time.y*_ScanSpeed)-.5)*2),35);
                 float alpha=saturate(_Opacity+edge*.7+grid*.045+scan*.055);
-                return half4(_Tint.rgb*(.7+edge+scan*.3),alpha);
+                half4 glass=half4(_Tint.rgb*(.7+edge+scan*.3),alpha);
+                // Subdue the light pillars behind the side screens, keeping the keys clear.
+                float corner=1-smoothstep(.055,.062,max(border.x,border.y));
+                float seam=1-smoothstep(.002,.006,abs(input.uv.y-.78));
+                half3 dark=half3(.003,.012,.029)+_Tint.rgb*(grid*.018+scan*.029+seam*.1);
+                half3 frame=lerp(_Tint.rgb,half3(1,.57,.135),corner);
+                half4 readout=half4(lerp(dark,frame,edge),saturate(.60+edge*.35));
+                return lerp(glass,readout,_Readout);
             }
             ENDHLSL
         }

@@ -58,7 +58,9 @@ namespace MyBot.WorkScene
                 var runtime=Avatar.GetComponent<RuntimeGltfInstance>();runtime.ShowMeshes();runtime.EnableUpdateWhenOffscreen();
                 var motion=Avatar.gameObject.AddComponent<AvatarWorkMotion>();motion.reduceMotion=reduceMotion;motion.Initialize(animator,session,height);
                 motion.ApplyBlink=value=>{if(Avatar)Avatar.Runtime.Expression.SetWeight(ExpressionKey.Blink,value);};
+                motion.ApplyGaze=(yaw,pitch)=>{if(Avatar)Avatar.Runtime.LookAt.SetYawPitchManually(yaw,pitch);};
                 LoadMessage="Chocolat 已就绪";
+                await motion.LoadClipsAsync(cancellation.Token);
             }
             catch(OperationCanceledException){}
             catch(Exception error){LoadMessage="人物载入失败："+error.Message;Debug.LogError("[MyBot WorkScene] "+LoadMessage);}

@@ -25,11 +25,15 @@ try
     var initial=fingerBones.Select(b=>b.localRotation).ToArray();var ranges=new float[initial.Length];
     var palms=constraints.Select(c=>c.data.tip.rotation).ToArray();var palmRanges=new float[2];
     float maxTargetError=0,maxFootDrift=0,maxPalmSpeed=0,maxPalmAngularSpeed=0;
-    var previous=constraints.Select(c=>c.data.tip.position).ToArray();var previousRot=constraints.Select(c=>c.data.tip.rotation).ToArray();float previousTime=Time.time;
+    // The eval continuations run in Update, before this frame's LateUpdate IK.
+    // The rendered bones belong to the previous frame, including its timestep.
+    double PoseTime() => Time.timeAsDouble - Time.deltaTime;
+    var previous=constraints.Select(c=>c.data.tip.position).ToArray();var previousRot=constraints.Select(c=>c.data.tip.rotation).ToArray();double previousTime=PoseTime();
     for(int frame=0;frame<160;frame++)
     {
         var before=Time.frameCount;await Wait.Until(()=>Time.frameCount>before,timeoutMs:3000,pollMs:0);
-        float dt=Time.time-previousTime;
+        double now=PoseTime();
+        float dt=(float)(now-previousTime);
         for(int j=0;j<fingerBones.Count;j++)ranges[j]=Mathf.Max(ranges[j],Quaternion.Angle(initial[j],fingerBones[j].localRotation));
         for(int hand=0;hand<2;hand++)
         {
@@ -38,7 +42,7 @@ try
             if(dt>.001f){maxPalmSpeed=Mathf.Max(maxPalmSpeed,Vector3.Distance(previous[hand],bone.position)/dt);maxPalmAngularSpeed=Mathf.Max(maxPalmAngularSpeed,Quaternion.Angle(previousRot[hand],bone.rotation)/dt);}
             previous[hand]=bone.position;previousRot[hand]=bone.rotation;
         }
-        previousTime=Time.time;maxFootDrift=Mathf.Max(maxFootDrift,Vector3.Distance(foot.position,footRest));
+        previousTime=now;maxFootDrift=Mathf.Max(maxFootDrift,Vector3.Distance(foot.position,footRest));
     }
     if(ranges.Min()<2||palmRanges.Min()<5)throw new Exception("Missing hand animation: fingers="+ranges.Min()+", palms="+palmRanges.Min());
     if(maxTargetError>.015f||maxFootDrift>.01f||maxPalmSpeed>.9f||maxPalmAngularSpeed>190)throw new Exception($"Unstable IK: target={maxTargetError}, foot={maxFootDrift}, speed={maxPalmSpeed}, angular={maxPalmAngularSpeed}");
