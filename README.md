@@ -215,6 +215,7 @@ __commands__ = {
 ### 对话记忆
 - 对话历史和长期记忆按会话隔离：QQ 私聊按“平台 + QQ 号”，群聊按“平台 + 群号 + QQ 号”，B 站弹幕按 UID，控制台聊天单独一份。
 - 开启 `memory.enabled` 时，记忆保存在 `data/memory/sessions/` 下，每个会话一个文件。旧版本共用的 `data/memory/main.json` 不再读取。
+- 同时启用 SQLite 用户记忆库 `data/memory/user_memory.db`：个人区域按“平台:账号”记人（改名、换群不会认成两个人），共享日记跨群记事件并按遗忘曲线衰减/升级/归档；xp、18+ 内容只进个人区域、默认只在私聊带出。详见 [docs/USER_MEMORY.md](docs/USER_MEMORY.md)。
 
 ### 功能
 - ✅ 实时监控系统状态
