@@ -22,6 +22,10 @@ sub_persona: |
 memory:
   enabled: false
   path: data/memory
+  user_store: true              # 启用 SQLite 用户记忆库（个人区域 + 共享日记），见 docs/USER_MEMORY.md
+  # user_db: data/memory/user_memory.db
+  context_events: 8             # 每次最多带进上下文的日记条数
+  sensitive_in_group: false     # xp / 18+ 等个人特殊事项是否在群聊里带出（默认只在私聊）
 
 behavior:
   proactive: false              # 群聊中不被 @ 也主动发言

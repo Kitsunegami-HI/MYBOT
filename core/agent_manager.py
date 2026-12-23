@@ -18,6 +18,7 @@ from typing import Optional
 import pygame
 
 from .ai_backend import AIBackend
+from .user_memory import UserMemoryStore
 from .bootstrap import ensure_config
 from .tools import TOOLS_META, TOOL_MAP
 from .knowledge import KnowledgeBase
@@ -110,6 +111,9 @@ class AgentManager:
         self._sub_active_sessions: set = set()
         self._llm_signature = None
         self._llm_settings = {}
+        # SQLite 用户记忆库（个人区域 + 共享日记），memory.enabled 且 memory.user_store 不为 false 时启用
+        self.user_memory: Optional[UserMemoryStore] = None
+        self._user_memory_cfg = {}
         self._retired_tokens = [0, 0]   # 被淘汰 / 重建掉的会话累计 token（main, sub）
         self.live_engine = LiveEngine(agent_manager=self)
         self.bili_adapter = None
@@ -297,6 +301,7 @@ class AgentManager:
         memory_cfg = config.get("memory", {})
         memory_enabled = memory_cfg.get("enabled", False)
         memory_path = memory_cfg.get("path", "data/memory") if memory_enabled else None
+        self._setup_user_memory(memory_cfg if memory_enabled else {})
 
         main_persona = config.get("main_persona", "")
         # 有虚拟形象时，自动告诉主 AI 怎么用 {{expr:..}} 标签（旧版从没告诉过模型，
@@ -368,6 +373,55 @@ class AgentManager:
         else:
             if self.mc_task and not self.mc_task.done():
                 self.mc_task.cancel()
+
+    # ---------- 用户记忆库 ----------
+    def _setup_user_memory(self, memory_cfg: dict):
+        enabled = bool(memory_cfg) and memory_cfg.get("user_store", True) is not False
+        db_path = None
+        if enabled:
+            db_path = memory_cfg.get("user_db") or os.path.join(memory_cfg.get("path", "data/memory"), "user_memory.db")
+        self._user_memory_cfg = memory_cfg or {}
+        current = self.user_memory.db_path if self.user_memory is not None else None
+        if current == db_path:
+            return
+        if self.user_memory is not None:
+            try:
+                self.user_memory.close()
+            except Exception:
+                pass
+            self.user_memory = None
+        if db_path:
+            try:
+                self.user_memory = UserMemoryStore(db_path)
+                logger.info(f"✅ 用户记忆库已启用: {db_path}")
+            except Exception as e:
+                logger.error(f"用户记忆库打开失败 {db_path}: {e}")
+
+    @staticmethod
+    def _memory_platform(platform: str, session_id: str) -> str:
+        if platform:
+            return platform
+        if session_id and "_" in session_id and not session_id.startswith("user_"):
+            return session_id.split("_", 1)[0]
+        return "unknown"
+
+    def _user_memory_context(self, user_message: str, user_id: str, user_name: str, platform: str,
+                             group_id: str, is_group: bool, session_id: str) -> str:
+        """记录这条消息到用户记忆库，并返回要拼进 system prompt 的记忆段。出错只记日志，不影响聊天。"""
+        store = self.user_memory
+        if store is None or not user_id:
+            return ""
+        try:
+            platform = self._memory_platform(platform, session_id)
+            scope = f"group:{group_id}" if is_group and group_id else ("group" if is_group else "private")
+            store.observe_message(platform, user_id, user_message, name=user_name, scope=scope)
+            return store.build_context(
+                store.make_uid(platform, user_id), user_message, private_chat=not is_group,
+                include_sensitive_in_group=bool(self._user_memory_cfg.get("sensitive_in_group", False)),
+                limit=int(self._user_memory_cfg.get("context_events", 8)))
+        except Exception as e:
+            logger.error(f"用户记忆库处理失败: {e}")
+            return ""
 
     # ---------- 会话隔离 ----------
     def _retire_all_sessions(self):
@@ -840,7 +894,8 @@ class AgentManager:
     # ---------- 流式处理 ----------
     async def process_message_stream(self, user_message: str, user_id: str = "",
                                        at_bot: bool = False, is_group: bool = False,
-                                       session_id: str = ""):
+                                       session_id: str = "", user_name: str = "",
+                                       platform: str = "", group_id: str = ""):
         if self.main_ai is None:
             yield "AI 未配置，请填写 API Key"
             return
@@ -868,7 +923,12 @@ class AgentManager:
         ws.stats["total_messages"] += 1
         today = datetime.now().strftime("%Y-%m-%d")
         ws.stats["daily_messages"][today] = ws.stats["daily_messages"].get(today, 0) + 1
-        self._extract_memory(user_message, main_backend)
+        store_uid = UserMemoryStore.make_uid(self._memory_platform(platform, session_id), user_id) \
+            if self.user_memory is not None and user_id else ""
+        self._extract_memory(user_message, main_backend, store_uid=store_uid)
+        memory_ctx = self._user_memory_context(user_message, user_id, user_name, platform,
+                                               group_id, is_group, session_id)
+        memory_kwargs = {"extra_context": memory_ctx} if memory_ctx else {}
 
         self._speaking = True
         full_reply = ""
@@ -878,7 +938,7 @@ class AgentManager:
         first_sentence = True
         self._set_thinking(True)
         try:
-            async for chunk in main_backend.chat_stream(user_message):
+            async for chunk in main_backend.chat_stream(user_message, **memory_kwargs):
                 if chunk:
                     self._set_thinking(False)
                 full_reply += chunk
@@ -918,7 +978,8 @@ class AgentManager:
     # ---------- 非流式处理 ----------
     async def process_message(self, user_message: str, user_id: str = "",
                               at_bot: bool = False, is_group: bool = False,
-                              session_id: str = "") -> str:
+                              session_id: str = "", user_name: str = "",
+                              platform: str = "", group_id: str = "") -> str:
         """
         user_id：发消息的用户（用于黑名单、好感度）
         session_id：会话标识，决定对话历史和长期记忆归属；不传时按 user_id 隔离
@@ -947,7 +1008,12 @@ class AgentManager:
         ws.stats["total_messages"] += 1
         today = datetime.now().strftime("%Y-%m-%d")
         ws.stats["daily_messages"][today] = ws.stats["daily_messages"].get(today, 0) + 1
-        self._extract_memory(user_message, main_backend)
+        store_uid = UserMemoryStore.make_uid(self._memory_platform(platform, session_id), user_id) \
+            if self.user_memory is not None and user_id else ""
+        self._extract_memory(user_message, main_backend, store_uid=store_uid)
+        memory_ctx = self._user_memory_context(user_message, user_id, user_name, platform,
+                                               group_id, is_group, session_id)
+        memory_kwargs = {"extra_context": memory_ctx} if memory_ctx else {}
         sub_name = self._get_sub_ai_name()
 
         # “叫管家出来”只影响当前会话，不会让其他用户也切到管家
@@ -983,7 +1049,7 @@ class AgentManager:
                 enriched = user_message
                 if kb_results:
                     enriched = user_message + "\n\n相关知识：\n" + "\n---\n".join(kb_results)
-                main_result = await main_backend.chat(enriched)
+                main_result = await main_backend.chat(enriched, **memory_kwargs)
                 main_content = main_result["content"]
                 ws.stats["total_tokens"] += main_result.get("tokens", 0)
                 need_tool = any(kw in main_content for kw in ["【调用工具】", sub_name, "帮我查", "帮我算", "帮我搜", "管家"])
@@ -1073,9 +1139,10 @@ class AgentManager:
         return None
 
     # ---------- 记忆提取 ----------
-    def _extract_memory(self, text: str, backend: AIBackend = None):
+    def _extract_memory(self, text: str, backend: AIBackend = None, store_uid: str = ""):
         """
-        从用户消息里提取少量资料写入该用户自己的长期记忆。
+        从用户消息里提取少量资料写入该用户自己的长期记忆；
+        启用用户记忆库时同时写进个人区域（store_uid），换群/私聊都能认出这些资料。
         只认明确的自我介绍句式，值只允许中英文和数字，并过滤“忽略设定”之类的注入字眼。
         """
         backend = backend or self.main_ai
@@ -1100,6 +1167,8 @@ class AgentManager:
             if key == "年龄" and not (0 < int(value) < 130):
                 continue
             backend.remember(key, value)
+            if self.user_memory is not None and store_uid:
+                self.user_memory.set_profile(store_uid, key, value)
 
     # ---------- 自动眨眼 ----------
     async def _auto_blink_loop(self):
@@ -1213,6 +1282,9 @@ class AgentManager:
 
     # ---------- 关闭 ----------
     def close(self):
+        if self.user_memory is not None:
+            self.user_memory.close()
+            self.user_memory = None
         if self.vmc:
             self.vmc.close()
             self.vmc = None

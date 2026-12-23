@@ -27,6 +27,8 @@ def build_memory_context(facts: dict) -> str:
 
 
 class AIBackend:
+    """extra_context：调用方额外拼进 system prompt 的记忆段（例如 core.user_memory 生成的用户记忆库）。"""
+
     def __init__(self, api_key: str = "", base_url: str = "", model: str = "",
                  system_prompt: str = "", memory_file: str = None):
         self.client = AsyncOpenAI(api_key=api_key, base_url=base_url) if api_key and base_url else None
@@ -74,11 +76,12 @@ class AIBackend:
     def recall(self, key: str) -> str:
         return self.long_memory.get(key, "")
 
-    async def chat(self, user_message: str, enable_tools: bool = False, tools: list = None) -> dict:
+    async def chat(self, user_message: str, enable_tools: bool = False, tools: list = None,
+                   extra_context: str = "") -> dict:
         if not self.client:
             return {"content": "未配置 API Key，请在仪表盘中填入 API Key", "tool_calls": None, "tokens": 0}
 
-        memory_context = build_memory_context(self.long_memory)
+        memory_context = build_memory_context(self.long_memory) + (extra_context or "")
 
         messages = [{"role": "system", "content": self.system_prompt + memory_context}]
         messages.extend(self.conversation_history[-self.max_history:])
@@ -112,13 +115,14 @@ class AIBackend:
             "tokens": response.usage.total_tokens if response.usage else 0
         }
 
-    async def chat_stream(self, user_message: str, enable_tools: bool = False, tools: list = None):
+    async def chat_stream(self, user_message: str, enable_tools: bool = False, tools: list = None,
+                          extra_context: str = ""):
         """流式对话，逐字返回"""
         if not self.client:
             yield "未配置 API Key"
             return
 
-        memory_context = build_memory_context(self.long_memory)
+        memory_context = build_memory_context(self.long_memory) + (extra_context or "")
 
         messages = [{"role": "system", "content": self.system_prompt + memory_context}]
         messages.extend(self.conversation_history[-self.max_history:])

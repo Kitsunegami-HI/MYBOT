@@ -23,7 +23,10 @@ async def handle_event(event: BaseEvent, plugin=None):
         session_id = f"{platform}_private_user{user_id}"
 
     reply = await agent.process_message(user_msg, user_id=user_id, at_bot=at_bot,
-                                        is_group=is_group, session_id=session_id)
+                                        is_group=is_group, session_id=session_id,
+                                        user_name=str(getattr(event, "user_name", "") or ""),
+                                        platform=platform,
+                                        group_id=str(getattr(event, "group_id", "") or "") if is_group else "")
 
     if not reply:
         return
