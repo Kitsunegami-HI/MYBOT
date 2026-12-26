@@ -105,6 +105,8 @@ class AgentManager:
         self.sub_ai_active = False          # 兼容旧代码保留；实际按会话记录在 _sub_active_sessions
         self.affection = AffectionManager()
         self.current_user_id = ""
+        self._autonomy_loaded = False
+        self.last_chat_at = 0.0             # 最近一次有人聊天的时间，自主心跳据此避开聊天
         # 按会话隔离的对话后端：session_id -> AIBackend
         self._main_sessions: "OrderedDict[str, AIBackend]" = OrderedDict()
         self._sub_sessions: "OrderedDict[str, AIBackend]" = OrderedDict()
@@ -373,6 +375,22 @@ class AgentManager:
         else:
             if self.mc_task and not self.mc_task.done():
                 self.mc_task.cancel()
+
+        self._setup_autonomy(config)
+
+    # ---------- 自主心跳 ----------
+    def _setup_autonomy(self, config: dict):
+        """autonomy.enabled 为 true 时才加载并启动；出错只记日志，不影响聊天。"""
+        section = (config or {}).get("autonomy")
+        enabled = isinstance(section, dict) and section.get("enabled") is True
+        if not enabled and not self._autonomy_loaded:
+            return
+        try:
+            from . import autonomy
+            self._autonomy_loaded = True
+            autonomy.configure(self, config)
+        except Exception as e:
+            logger.error(f"自主心跳启动失败: {e}")
 
     # ---------- 用户记忆库 ----------
     def _setup_user_memory(self, memory_cfg: dict):
@@ -913,6 +931,7 @@ class AgentManager:
             return
 
         self.current_user_id = user_id
+        self.last_chat_at = time.time()
         self.reload()
         if self.main_ai is None:
             yield "AI 未配置，请填写 API Key"
@@ -998,6 +1017,7 @@ class AgentManager:
             return "（消息被拦截）请文明发言喵~"
 
         self.current_user_id = user_id
+        self.last_chat_at = time.time()
         self.reload()
         if self.main_ai is None:
             return "AI 未配置，请填写有效的 API Key"
@@ -1282,6 +1302,9 @@ class AgentManager:
 
     # ---------- 关闭 ----------
     def close(self):
+        if self._autonomy_loaded:
+            from . import autonomy
+            autonomy.shutdown(self)
         if self.user_memory is not None:
             self.user_memory.close()
             self.user_memory = None

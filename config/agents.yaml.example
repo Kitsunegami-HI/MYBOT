@@ -31,6 +31,17 @@ behavior:
   proactive: false              # 群聊中不被 @ 也主动发言
   group_at_only: true
 
+# ---------- 自主心跳（默认关闭，见 docs/AUTONOMY.md） ----------
+# 开启后她会定时自己醒来，想想自己的目标、上网查东西、写日记。不会给任何人发消息，也不影响聊天。
+autonomy:
+  enabled: false
+  model: ""                     # 留空：DeepSeek 官方接口用 deepseek-flash，其他接口用 llm_sub_model
+  interval_minutes: 60          # 平均多久醒一次（最短 10）；没事可做时会自动拉长
+  active_hours: [9, 23]         # 只在这个时间段内醒来
+  idle_minutes: 5               # 聊天结束多少分钟后才允许醒来
+  max_wakes_per_day: 12         # 每天最多醒几次
+  max_tokens_per_day: 40000     # 每天最多用多少 token，用完当天不再醒
+
 permissions:
   admin_users: []
   blacklist_users: []

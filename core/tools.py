@@ -304,7 +304,10 @@ def get_current_time() -> str:
 
 def web_search(query: str) -> str:
     try:
-        from duckduckgo_search import DDGS
+        try:
+            from ddgs import DDGS          # duckduckgo_search 已改名为 ddgs，旧包不再更新
+        except ImportError:
+            from duckduckgo_search import DDGS
         with DDGS() as ddgs:
             results = list(ddgs.text(query, max_results=3))
             if results:
