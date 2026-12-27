@@ -76,6 +76,22 @@
  *  - 动作文件缺失或损坏 → 程序化动作（挥手 / 点头 / 摇头 / 摇摆 / 待机）
  */
 import * as THREE from 'three';
+import { createLiveMotion } from '/static/ui/live-motion.js?v=presence3';
+let liveMotion;
+const studioView = new URLSearchParams(location.search).get('studio') === '1';
+function frameStudio() {
+  if (!studioView || !vrm) return;
+  const bounds = new THREE.Box3().setFromObject(vrm.scene);
+  const center = bounds.getCenter(new THREE.Vector3());
+  const height = bounds.getSize(new THREE.Vector3()).y;
+  if (!height) return;
+  const distance = .285 * height * Math.max(1, .86 / camera.aspect) /
+      Math.tan(THREE.MathUtils.degToRad(camera.fov * .5));
+  controls.target.set(center.x, center.y + height*.26, center.z);
+  camera.position.copy(controls.target);
+  camera.position.z += distance;
+  controls.update();
+}
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
@@ -254,6 +270,19 @@ async function loadModel() {
   scene.add(v.scene);
   if (v.lookAt) v.lookAt.target = lookMode === 'none' ? null : lookTarget;
   vrm = v;
+  // Keep the lightweight tail behind the avatar through looping idle translations.
+  for (const joint of vrm.springBoneManager?.joints || []) {
+    if (/^Tail\.\d+$/i.test(joint.bone.name)) {
+      joint.settings.dragForce = Math.max(joint.settings.dragForce, .45);
+      joint.settings.stiffness = Math.max(joint.settings.stiffness, .68);
+    }
+  }
+  liveMotion = createLiveMotion(vrm, THREE);
+  if (studioView) {
+    applyProcedural(0);
+    vrm.update(0);
+    frameStudio();
+  }
   mixer = new THREE.AnimationMixer(v.scene);
   mixer.addEventListener('finished', (e) => {
     if (e.action !== currentAction || currentAnimId === CFG.idle) return;
@@ -272,7 +301,7 @@ async function loadAnimTable() {
     if (r.ok) Object.assign(animTable, await r.json());
   } catch (e) { console.warn('读取动作列表失败，只能使用程序化动作', e); }
   for (const id of ['wave', 'nod', 'shake']) if (!animTable[id]) animTable[id] = { procedural: id, loop: false };
-  if (!animTable[CFG.idle] && CFG.proceduralIdle) animTable[CFG.idle] = { procedural: 'idle', loop: true };
+  if (studioView || (!animTable[CFG.idle] && CFG.proceduralIdle)) animTable[CFG.idle] = { procedural: 'idle', loop: true };
   if (CFG.showUi) {
     $('anims').innerHTML = '动作：';
     for (const [id, e] of Object.entries(animTable)) {
@@ -359,8 +388,9 @@ function applyProcedural(t) {
   const set = (name, x, y, z) => { const n = h.getNormalizedBoneNode(name); if (n) n.rotation.set(x, y, z); };
   const breath = Math.sin(t * 2.2);
   // 基础站姿
-  set('leftUpperArm', 0, 0, -1.2 + breath * 0.01);
-  set('rightUpperArm', 0, 0, 1.2 - breath * 0.01);
+  const armSign = Math.sign(h.getNormalizedBoneNode('leftLowerArm')?.position.x || 1);
+  set('leftUpperArm', 0, 0, armSign * (-1.2 + breath * 0.01));
+  set('rightUpperArm', 0, 0, armSign * (1.2 - breath * 0.01));
   set('leftLowerArm', 0, -0.2, 0);
   set('rightLowerArm', 0, 0.2, 0);
   set('spine', breath * 0.01, 0, Math.sin(t * 0.5) * 0.015);
@@ -479,16 +509,22 @@ function updateFace(dt) {
   }
   blink *= 1 - Math.max(exprValue.happy, exprValue.relaxed);
   blink = mocapExpr.blink ?? blink;
-  if (resolved.blink) setExpr(em, 'blink', blink);
-  else { setExpr(em, 'blinkLeft', mocapExpr.blinkLeft ?? blink); setExpr(em, 'blinkRight', mocapExpr.blinkRight ?? blink); }
+  const wink = (mocapExpr.blinkLeft != null && resolved.blinkLeft) ||
+               (mocapExpr.blinkRight != null && resolved.blinkRight);
+  const split = !resolved.blink || wink;
+  setExpr(em, 'blink', split ? 0 : blink);
+  setExpr(em, 'blinkLeft', split ? (mocapExpr.blinkLeft ?? blink) : 0);
+  setExpr(em, 'blinkRight', split ? (mocapExpr.blinkRight ?? blink) : 0);
 }
 
 // ---------- 消息 ----------
-const _q = new THREE.Quaternion();
 let mocapClear = null;
 function onMessage(data) {
   if (!vrm) return;
   switch (data.type) {
+    case 'live_silence': browserLip?.stop(); break;
+    case 'live_presence':
+    case 'live_cue': liveMotion?.accept(data); break;
     case 'tts_audio':
       if (browserLip && data.url) {
         browserLip.play(data.url, data.start_at).then((ok) => showLip(ok ? '浏览器五元音（Web Audio）' :
@@ -509,10 +545,7 @@ function onMessage(data) {
     case 'bone': {
       const name = String(data.name || '');
       const node = vrm.humanoid.getNormalizedBoneNode(name.charAt(0).toLowerCase() + name.slice(1));
-      if (!node || !data.rotation) break;
-      const [x, y, z, w] = data.rotation;
-      _q.set(x, -y, -z, w).normalize();               // Unity 左手系 → three.js 右手系
-      node.quaternion.copy(_q);
+      if (!liveMotion?.trackBone(node, data.rotation)) break;
       if (name === 'Hips' && data.position) { const [px, py, pz] = data.position; node.position.set(-px, py, pz); }
       mocapUntil = now() + 0.5;
       break;
@@ -588,16 +621,21 @@ function updateGaze(dt) {
 // ---------- 主循环 ----------
 function tick() {
   requestAnimationFrame(tick);
-  const dt = Math.min(clock.getDelta(), 0.1);
+  const frameDelta = clock.getDelta();
+  const dt = Math.min(frameDelta, 0.1);
   controls.update();
   if (vrm) {
+    liveMotion?.restore();
     if (now() >= mocapUntil) {
       if (currentAction && !procedural) mixer.update(dt);
       else if (procedural || CFG.proceduralIdle) applyProcedural(clock.elapsedTime);
     }
     updateGaze(dt);
     updateFace(dt);
-    vrm.update(dt);
+    liveMotion?.update(frameDelta, { tracked: now() < mocapUntil || Object.keys(mocapExpr).length > 0,
+      lips: talkMix > .03, busy: currentAnimId && currentAnimId !== CFG.idle && !thinking });
+    vrm.update(Math.min(dt, .045));
+    liveMotion?.finish();
   }
   renderer.render(scene, camera);
 }
@@ -606,6 +644,7 @@ addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight);
+  frameStudio();
 });
 
 (async () => {

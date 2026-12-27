@@ -77,14 +77,21 @@ class AIBackend:
         return self.long_memory.get(key, "")
 
     async def chat(self, user_message: str, enable_tools: bool = False, tools: list = None,
-                   extra_context: str = "") -> dict:
+                   extra_context: str = "", *, remember: bool = True, persona_mode: bool = False,
+                   standalone_voice: bool = False) -> dict:
+        """Use remember=False for isolated, single-turn calls such as public hosting."""
         if not self.client:
             return {"content": "未配置 API Key，请在仪表盘中填入 API Key", "tool_calls": None, "tokens": 0}
 
-        memory_context = build_memory_context(self.long_memory) + (extra_context or "")
+        memory_context = (build_memory_context(self.long_memory) if remember else "") + (extra_context or "")
 
-        messages = [{"role": "system", "content": self.system_prompt + memory_context}]
-        messages.extend(self.conversation_history[-self.max_history:])
+        system = "" if standalone_voice else self.system_prompt
+        if persona_mode:
+            from .persona_mind import VOICE
+            system = VOICE
+        messages = [{"role": "system", "content": system + memory_context}]
+        if remember:
+            messages.extend(self.conversation_history[-self.max_history:])
         messages.append({"role": "user", "content": user_message})
 
         kwargs = {"model": self.model, "messages": messages, "temperature": 0.7}
@@ -101,22 +108,28 @@ class AIBackend:
         # 历史里只存纯文本：带 tool_calls 的 assistant 消息如果没有配套的 tool 消息，
         # 下一次请求会被 OpenAI 兼容接口以 400 拒绝
         assistant_text = choice.message.content or ""
+        note = None
+        if persona_mode:
+            from .persona_mind import split_reply
+            assistant_text, note = split_reply(assistant_text)
         if not assistant_text and choice.message.tool_calls:
             names = ", ".join(tc.function.name for tc in choice.message.tool_calls)
             assistant_text = f"（调用了工具：{names}）"
-        self.conversation_history.append({"role": "user", "content": user_message})
-        self.conversation_history.append({"role": "assistant", "content": assistant_text})
-        self.conversation_history = self.conversation_history[-self.max_history:]
-        self._save_memory()
+        if remember:
+            self.conversation_history.append({"role": "user", "content": user_message})
+            self.conversation_history.append({"role": "assistant", "content": assistant_text})
+            self.conversation_history = self.conversation_history[-self.max_history:]
+            self._save_memory()
 
         return {
-            "content": choice.message.content or "",
+            "content": assistant_text if persona_mode else choice.message.content or "",
+            **({"note": note} if note else {}),
             "tool_calls": choice.message.tool_calls,
             "tokens": response.usage.total_tokens if response.usage else 0
         }
 
     async def chat_stream(self, user_message: str, enable_tools: bool = False, tools: list = None,
-                          extra_context: str = ""):
+                          extra_context: str = "", *, standalone_voice: bool = False):
         """流式对话，逐字返回"""
         if not self.client:
             yield "未配置 API Key"
@@ -124,7 +137,7 @@ class AIBackend:
 
         memory_context = build_memory_context(self.long_memory) + (extra_context or "")
 
-        messages = [{"role": "system", "content": self.system_prompt + memory_context}]
+        messages = [{"role": "system", "content": ("" if standalone_voice else self.system_prompt) + memory_context}]
         messages.extend(self.conversation_history[-self.max_history:])
         messages.append({"role": "user", "content": user_message})
 

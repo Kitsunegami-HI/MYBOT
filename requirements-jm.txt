@@ -1,0 +1,4 @@
+# Optional private reader
+jmcomic>=2.7.10,<3
+Pillow>=10.0
+httpx>=0.25,<1

@@ -5,7 +5,7 @@
 <meta charset="utf-8"/>
 <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
 <title>MyBot · FIELD 控制台</title>
-<link href="/static/ui/dashboard.css" rel="stylesheet"/><link href="/static/ui/favicon.svg" rel="icon" type="image/svg+xml"/><script defer="True" src="/static/ui/dashboard.js?v=20261208-unity"></script><link href="/static/ui/work-mode.css?v=20261216-motion" rel="stylesheet"/><script defer="True" src="/static/ui/work-mode.js?v=20261218-command"></script></head>
+<link href="/static/ui/dashboard.css" rel="stylesheet"/><link href="/static/ui/favicon.svg" rel="icon" type="image/svg+xml"/><script defer="True" src="/static/ui/dashboard.js?v=persona1"></script><link href="/static/ui/work-mode.css?v=20261216-motion" rel="stylesheet"/><script defer="True" src="/static/ui/work-mode.js?v=20261218-command"></script><link href="/static/ui/live.css?v=director2" rel="stylesheet"/><script defer src="/static/ui/live-media.js?v=director2"></script><script defer src="/static/ui/live.js?v=director2"></script><link href="/static/ui/personas.css?v=2" rel="stylesheet"/><script defer src="/static/ui/personas.js?v=2"></script></head>
 <body class="hud-shell"><svg aria-hidden="true" class="icon-sprite" xmlns="http://www.w3.org/2000/svg"><defs><symbol id="i-grid" viewbox="0 0 24 24"><rect height="7" width="7" x="3" y="3"></rect><rect height="7" width="7" x="14" y="3"></rect><rect height="7" width="7" x="3" y="14"></rect><rect height="7" width="7" x="14" y="14"></rect></symbol><symbol id="i-chat" viewbox="0 0 24 24"><path d="M4 4h16v12H9l-5 4z"></path><path d="M8 8h8M8 12h5"></path></symbol><symbol id="i-chart" viewbox="0 0 24 24"><path d="M4 4v16h17M8 16v-5M13 16V7M18 16V4"></path></symbol><symbol id="i-config" viewbox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"></path><rect fill="currentColor" height="4" width="3" x="7" y="4"></rect><rect fill="currentColor" height="4" width="3" x="15" y="10"></rect><rect fill="currentColor" height="4" width="3" x="9" y="16"></rect></symbol><symbol id="i-plugin" viewbox="0 0 24 24"><path d="M8 3v5H3v8h5v5h8v-5h5V8h-5V3z"></path><path d="M10 11h4v3h-4z"></path></symbol><symbol id="i-book" viewbox="0 0 24 24"><path d="M4 4h7v16H4zM13 4h7v16h-7zM7 8h1M16 8h1"></path></symbol><symbol id="i-live" viewbox="0 0 24 24"><circle cx="12" cy="12" r="3"></circle><path d="M6.5 6.5a8 8 0 0 0 0 11M17.5 6.5a8 8 0 0 1 0 11M3 3a13 13 0 0 0 0 18M21 3a13 13 0 0 1 0 18"></path></symbol><symbol id="i-game" viewbox="0 0 24 24"><path d="m4 6 8-3 8 3v12l-8 3-8-3zM4 6l8 4 8-4M12 10v11"></path></symbol><symbol id="i-log" viewbox="0 0 24 24"><rect height="18" width="14" x="5" y="3"></rect><path d="M8 7h8M8 11h8M8 15h5"></path></symbol><symbol id="i-model" viewbox="0 0 24 24"><path d="m12 3 8 4v10l-8 4-8-4V7zM4 7l8 5 8-5M12 12v9"></path></symbol><symbol id="i-reset" viewbox="0 0 24 24"><path d="M4 10a8 8 0 1 1 2 8M4 4v6h6"></path></symbol><symbol id="i-rotate" viewbox="0 0 24 24"><path d="M7 5a9 9 0 0 1 13 7M17 5h4v5M17 19A9 9 0 0 1 4 12M7 19H3v-5"></path></symbol><symbol id="i-exit" viewbox="0 0 24 24"><path d="M10 4H4v16h6M12 12h9M17 8l4 4-4 4"></path></symbol><symbol id="i-sun" viewbox="0 0 24 24"><circle cx="12" cy="12" r="4"></circle><path d="M12 1v3M12 20v3M1 12h3M20 12h3M4 4l2 2M18 18l2 2M4 20l2-2M18 6l2-2"></path></symbol><symbol id="i-work" viewbox="0 0 24 24"><path d="M8 6V3h8v3M3 6h18v15H3zM3 11h18M9 11v3h6v-3"></path></symbol></defs></svg><a class="skip-link" href="#mainContent">跳到主要内容</a><div aria-hidden="true" class="ambient"></div><header class="masthead"><a aria-label="MyBot 控制台首页" class="brand" href="/"><span class="brand-mark">M<span>+</span></span><span>MYBOT<small>FIELD CONTROL SYSTEM</small></span></a><div class="header-divider"></div><div class="header-context"><b>智能体控制终端</b><span>AGENT OPERATIONS / LOCAL WORKSPACE</span></div><div class="header-right"><span class="connection" id="connectionStatus">正在连接</span><div class="mobile-tools"><button aria-label="切换柔光模式" aria-pressed="false" class="icon-button" onclick="toggleTheme()"><svg aria-hidden="true" class="i"><use href="#i-sun"></use></svg></button><a aria-label="退出会话" class="icon-button" href="/logout"><svg aria-hidden="true" class="i"><use href="#i-exit"></use></svg></a></div><span class="header-session">本地管理会话</span><span aria-hidden="true" class="crosshair">+</span></div></header>
 <aside aria-label="控制台导航" class="sidebar"><div class="rail-caption">CONTROL MODULES <span>///</span></div><nav><button aria-current="page" class="nav-btn active" data-tab="dashboard" onclick="switchTab('dashboard',this)"><svg aria-hidden="true" class="i"><use href="#i-grid"></use></svg><span>总览<small>OVERVIEW</small></span><span aria-hidden="true" class="nav-indicator"></span></button><button aria-current="false" class="nav-btn" data-tab="work" onclick="switchTab('work',this)"><svg aria-hidden="true" class="i"><use href="#i-work"></use></svg><span>工作模式<small>WORKSPACE</small></span><span aria-hidden="true" class="nav-indicator"></span></button><button aria-current="false" class="nav-btn" data-tab="chat" onclick="switchTab('chat',this)"><svg aria-hidden="true" class="i"><use href="#i-chat"></use></svg><span>对话<small>COMMUNICATION</small></span><span aria-hidden="true" class="nav-indicator"></span></button><button aria-current="false" class="nav-btn" data-tab="stats" onclick="switchTab('stats',this)"><svg aria-hidden="true" class="i"><use href="#i-chart"></use></svg><span>统计<small>TELEMETRY</small></span><span aria-hidden="true" class="nav-indicator"></span></button><button aria-current="false" class="nav-btn" data-tab="config" onclick="switchTab('config',this)"><svg aria-hidden="true" class="i"><use href="#i-config"></use></svg><span>配置<small>CONFIGURATION</small></span><span aria-hidden="true" class="nav-indicator"></span></button><button aria-current="false" class="nav-btn" data-tab="plugins" onclick="switchTab('plugins',this)"><svg aria-hidden="true" class="i"><use href="#i-plugin"></use></svg><span>插件<small>EXTENSIONS</small></span><span aria-hidden="true" class="nav-indicator"></span></button><button aria-current="false" class="nav-btn" data-tab="knowledge" onclick="switchTab('knowledge',this)"><svg aria-hidden="true" class="i"><use href="#i-book"></use></svg><span>知识库<small>KNOWLEDGE</small></span><span aria-hidden="true" class="nav-indicator"></span></button><button aria-current="false" class="nav-btn" data-tab="live" onclick="switchTab('live',this)"><svg aria-hidden="true" class="i"><use href="#i-live"></use></svg><span>直播<small>BROADCAST</small></span><span aria-hidden="true" class="nav-indicator"></span></button><button aria-current="false" class="nav-btn" data-tab="game" onclick="switchTab('game',this)"><svg aria-hidden="true" class="i"><use href="#i-game"></use></svg><span>游戏<small>MINECRAFT</small></span><span aria-hidden="true" class="nav-indicator"></span></button><button aria-current="false" class="nav-btn" data-tab="logs" onclick="switchTab('logs',this)"><svg aria-hidden="true" class="i"><use href="#i-log"></use></svg><span>日志<small>EVENT LOG</small></span><span aria-hidden="true" class="nav-indicator"></span></button></nav><div class="rail-footer"><button aria-pressed="false" class="theme-toggle" onclick="toggleTheme()"><svg aria-hidden="true" class="i"><use href="#i-sun"></use></svg><span>柔光模式</span></button><a class="logout" href="/logout"><svg aria-hidden="true" class="i"><use href="#i-exit"></use></svg>退出会话</a><p>MYBOT SYSTEM<br/><span>LOCAL CONTROL INTERFACE</span></p></div></aside>
 <div class="main" id="mainContent" tabindex="-1"><div class="page-heading"><div><span class="eyebrow" id="pageEyebrow">SYSTEM OVERVIEW</span><h1 id="pageTitle">控制中心<span> / </span>总览</h1></div><div class="page-meta"><span class="mini-cross">+</span><span>MYBOT / CONTROL</span></div></div>
@@ -49,7 +49,101 @@
 <div class="work-layout"><aside aria-label="工作任务历史" class="panel work-history"><div class="work-history-head"><h2>任务记录</h2><button class="text-button" onclick="newWorkTask()">新任务</button></div><div class="work-task-list" id="workTaskList"><p class="work-muted">正在读取任务…</p></div></aside>
 <div class="work-main"><section class="panel work-task-panel"><div class="work-empty" id="workEmpty"><svg aria-hidden="true" class="i"><use href="#i-work"></use></svg><h2>把目标交给工作模式</h2><p class="work-muted">先拆解步骤，再调用工具，最后核对结果。可检索信息、计算，并在任务目录里生成与检查文件。</p><button class="work-example" onclick="document.getElementById('workGoal').value='生成一份三天学习计划，保存为 plan.md 并检查文件';document.getElementById('workGoal').focus()">试试：生成一份学习计划并保存为文件</button></div>
 <div hidden="" id="workTaskContent"><div class="work-task-heading"><div><h2 id="workTaskTitle"></h2><span class="work-status" id="workTaskStatus"></span></div><button class="btn ghost sm" id="workCancel" onclick="cancelWork()">取消任务</button></div><div aria-label="任务阶段" class="work-phases"><span class="work-phase">规划</span><span class="work-phase">执行</span><span class="work-phase">复核</span><span class="work-phase">汇报</span></div><ol class="work-plan" id="workPlan"></ol><div aria-label="任务执行记录" class="work-events" id="workEvents"></div><p class="work-run-meta" id="workRunMeta"></p><section class="work-result" hidden="" id="workResult"><h3>任务结果</h3><div class="work-result-text" id="workResultText"></div></section><div class="work-verification" hidden="" id="workVerification"><p id="workVerificationText"></p><small id="workVerificationMethod"></small></div><div aria-label="任务产物下载" class="work-artifacts" id="workArtifacts"></div></div></section>
-<form class="panel work-composer" onsubmit="startWork(event)"><label for="workGoal">任务目标</label><textarea id="workGoal" maxlength="6000" placeholder="描述你想完成的目标、约束和希望得到的结果…" required="" rows="3"></textarea><div class="work-composer-footer"><p>仅此入口使用工作流程。离开页面后已提交任务继续执行，可从记录中查看或取消。文件保存在独立任务目录。</p><button class="btn" disabled="" id="workSubmit" type="submit">开始任务</button></div></form></div></div></section><div aria-label="对话" class="tab-content" id="tab-chat"><div class="chat-layout"><section class="card chat-panel"><div class="chat-toolbar"><div><span class="eyebrow">DIRECT CHANNEL</span><h2>与 AI 对话</h2></div><button class="btn ghost sm" onclick="clearChat()">清空会话视图</button></div><div aria-live="polite" id="chatBox" role="log"><div class="chat-empty" id="chatEmpty"><svg aria-hidden="true" class="i"><use href="#i-chat"></use></svg><h3>连接你的智能伙伴</h3><p>在这里开始对话，或试试下面的话题。</p><div><button onclick="usePrompt('介绍一下你自己')">介绍一下你自己</button><button onclick="usePrompt('你能帮我做些什么？')">你能做些什么？</button></div></div></div><form class="chat-composer" onsubmit="event.preventDefault();sendChat()"><label class="sr-only" for="chatInput">输入消息</label><textarea id="chatInput" onkeydown="if(event.key==='Enter'&amp;&amp;!event.shiftKey&amp;&amp;!event.isComposing){event.preventDefault();sendChat()}" placeholder="输入消息，开启对话…" rows="2"></textarea><div class="composer-footer"><span>Enter 发送 · Shift + Enter 换行</span><button class="btn" id="sendChatButton" type="submit">发送消息</button></div></form></section><aside class="chat-side panel"><span class="eyebrow">SESSION INFO</span><h2>当前会话</h2><p>控制台独立会话</p><div class="channel-line"></div><p>配置模型与人设后，即可开始连续对话。</p><button class="btn ghost" onclick="switchTab('config')">配置 AI 模型</button><span class="chat-side-caption">COMMUNICATION TERMINAL<br/>MYBOT / LOCAL</span></aside></div></div>
+<form class="panel work-composer" onsubmit="startWork(event)"><label for="workGoal">任务目标</label><textarea id="workGoal" maxlength="6000" placeholder="描述你想完成的目标、约束和希望得到的结果…" required="" rows="3"></textarea><div class="work-composer-footer"><p>仅此入口使用工作流程。离开页面后已提交任务继续执行，可从记录中查看或取消。文件保存在独立任务目录。</p><button class="btn" disabled="" id="workSubmit" type="submit">开始任务</button></div></form></div></div></section><div aria-label="对话" class="tab-content" id="tab-chat"><div class="chat-layout"><section class="card chat-panel"><div class="chat-toolbar"><div><span class="eyebrow">DIRECT CHANNEL</span><h2>与 AI 对话</h2></div><button class="btn ghost sm" onclick="clearChat()">清空会话视图</button></div><div class="person-bar">
+  <label for="personSelect">当前人格</label><select id="personSelect"><option value="default">原设</option></select>
+  <button class="btn ghost sm" id="personManage">人格与记忆</button><button class="btn sm" id="personNew">新建人格</button>
+</div>
+<div aria-live="polite" id="chatBox" role="log"><div class="chat-empty" id="chatEmpty"><svg aria-hidden="true" class="i"><use href="#i-chat"></use></svg><h3>连接你的智能伙伴</h3><p>在这里开始对话，或试试下面的话题。</p><div><button onclick="usePrompt('介绍一下你自己')">介绍一下你自己</button><button onclick="usePrompt('你能帮我做些什么？')">你能做些什么？</button></div></div></div><form class="chat-composer" onsubmit="event.preventDefault();sendChat()"><label class="sr-only" for="chatInput">输入消息</label><textarea id="chatInput" onkeydown="if(event.key==='Enter'&amp;&amp;!event.shiftKey&amp;&amp;!event.isComposing){event.preventDefault();sendChat()}" placeholder="输入消息，开启对话…" rows="2"></textarea><div class="composer-footer"><span>Enter 发送 · Shift + Enter 换行</span><button class="btn" id="sendChatButton" type="submit">发送消息</button></div></form></section><aside class="chat-side panel"><span class="eyebrow">PERSONA / 当前人格</span>
+<h2 id="personName">原设</h2><p id="personStyle"></p><div class="channel-line"></div>
+<h3>对话工具</h3><div id="personChatTools" class="person-tags"></div><h3>直播能力</h3><div id="personLiveTools" class="person-tags"></div>
+<p>人格共用一本经历日记，各自保留对话和成长记录。</p>
+<button class="btn ghost" onclick="switchTab('config')">配置 AI 模型</button></aside></div>
+<dialog id="personDialog" aria-labelledby="personHeading">
+  <div class="person-top"><div><span class="eyebrow">PERSONA / MYBOT</span><h2 id="personHeading">人格与记忆</h2></div>
+    <button class="btn sm ghost" id="personClose">关闭</button></div>
+  <div class="person-body">
+    <form id="personEdit" hidden>
+      <label for="personLabel">人格名</label><input id="personLabel" maxlength="20" required placeholder="例如 人格 1"/>
+      <label for="personPrompt">性格和说话方式</label><textarea id="personPrompt" rows="3" maxlength="500" required placeholder="懒洋洋，喜欢讲冷笑话。遇到认真提问时会耐心解释。"></textarea>
+      <label for="personSpeech">说话风格</label><select id="personSpeech"></select>
+      <label class="person-check"><input id="personPrivate" type="checkbox"/>成年私聊人格 · 仅文字对话，不进入直播</label>
+      <small>创建后不能更改私聊范围。普通人格的设定可用于直播，请勿填写隐私。</small>
+      <fieldset><legend>允许的对话工具</legend><div id="personOptions"></div></fieldset>
+      <fieldset id="personStage"><legend>直播助手可以准备</legend><div id="personShow"></div></fieldset>
+      <div class="person-actions"><small>未选工具也能正常聊天</small><button class="btn" type="submit">保存人格</button></div>
+    </form>
+    <div id="personDiary">
+      <div class="person-actions"><strong id="personOwner"></strong><button class="btn ghost sm" id="personChange">编辑人格</button></div>
+      <div id="personAccess" class="person-tags"></div><p id="personBio"></p>
+      <p id="personExample"></p>
+      <div id="personGrowth"></div>
+      <details id="personMind" hidden>
+        <summary>她的看法和未完的话题</summary>
+        <label class="person-check"><input id="personInitiative" type="checkbox"/>允许她在本页主动接话</label>
+        <small>仅在当前对话空闲时，依据她自己的阅读、作品或未完话题判断要不要开口。每小时最多 3 次主模型请求，可能收费，切换人格即关闭。</small>
+        <div id="personThoughts"></div>
+        <small>只展示她自己说过的话。忘记摘记会停止长期引用，原对话仍保留。</small>
+      </details>
+      <details id="personStudio" hidden>
+        <summary>独处与本地工作区</summary>
+        <div class="person-actions"><b id="personHeartbeat"></b><button class="btn sm ghost" id="personRefresh">刷新</button></div>
+        <p id="personBudget"></p>
+        <small>每次只让一个人格独处。她可以写作、试算、整理目标或休息。仅有搜索权限时能上网。心跳不发送消息，不会自动启动 JM。</small>
+        <div class="person-actions"><button class="btn sm" type="button" id="personWake" disabled>开启独处</button></div>
+        <div id="personWorks"></div><pre id="personPaper" hidden></pre>
+        <form id="personTrial">
+          <label for="personFormula">试运行公式 · x 取 0 到 15</label>
+          <div class="person-actions"><input required id="personFormula" maxlength="160" value="sin(x*pi/8)"/>
+          <button class="btn sm ghost" type="submit">本地试算</button></div>
+          <small>支持四则运算、取余、pi、sin、cos、sqrt、abs。试算不调用模型，也不记作她的作品。</small>
+          <pre id="personSamples" hidden></pre>
+        </form>
+      </details>
+      <details id="personJM" hidden>
+        <summary>JM 自主阅读</summary>
+        <p>她会按自己的喜好找书、续读、换书或休息。仅尝试有全员成年声明的第一话，每轮最多 10 分钟。关掉窗口后本轮会继续。即使用本机识图，聊天时主模型也可能收到笔记的文字摘要。</p>
+        <form id="personBrowse" hidden>
+          <label for="personProvider">识图服务</label>
+          <select id="personProvider"><option value="local">本机 Ollama</option><option value="cloud">系统配置的云端服务</option></select>
+          <div class="person-actions">
+            <label for="personVision">视觉模型<input id="personVision" required maxlength="100" pattern="[A-Za-z0-9][A-Za-z0-9_.:/\-]{0,99}"/></label>
+            <label for="personLimit">本轮页数上限<input id="personLimit" required type="number" min="1" max="60" value="4"/></label>
+          </div>
+          <small id="personService"></small>
+          <label class="person-check"><input type="checkbox" id="personAuthorize" required/>我已成年，允许本轮联网搜索并读取有权访问的作品</label>
+          <label class="person-check" id="personCloudRow" hidden><input type="checkbox" id="personCloud"/><span id="personRecipient"></span></label>
+          <button class="btn sm" type="submit" id="personBegin">让她自己选读</button>
+        </form>
+        <div class="person-actions"><p role="status" id="personProgress"></p><button type="button" class="btn ghost sm" id="personStop" hidden>停止</button></div>
+        <div class="person-tags" id="personScores"></div><div id="personNotes"></div>
+        <button class="btn ghost sm" type="button" id="personForget" hidden>清除自主阅读记录</button>
+      </details>
+      <details id="personReader" hidden>
+        <summary>共读一段文字</summary>
+        <form id="personRead">
+          <label for="personBookType">读物类型</label>
+          <select id="personBookType"></select>
+          <label for="personPassage">文字片段或内容简介</label>
+          <textarea id="personPassage" rows="4" maxlength="2000" required placeholder="贴入你有权分享的文字，最多 2000 字"></textarea>
+          <small>片段将发送给已配置的主模型，可能产生费用。本机日记只记录类型和次数。</small>
+          <div class="person-actions"><button type="submit" class="btn sm">调用模型共读一次</button></div>
+          <p id="personReaction" role="status"></p>
+        </form>
+      </details>
+      <form id="personAdd">
+        <label for="personKind">记录她的经历</label>
+        <div class="person-actions"><select id="personKind"></select>
+        <input type="number" id="personAmount" min="1" max="100" required value="1" aria-label="次数"/> 次
+        <button class="btn sm" type="submit">记一笔</button></div>
+        <small>仅记录你确认的类别和次数。每次增加 5 点，最多 100 点。只影响本人的私聊语气。</small>
+      </form>
+      <h3>共享日记</h3>
+      <small>每条经历都有署名。其他人格只能回忆事实，成人阅读只显示为私人阅读。切到对应人格即可撤回。</small>
+      <div id="personEvents"></div><button class="btn sm ghost" id="personMore" hidden>查看更早记录</button>
+    </div>
+    <div role="status" id="personFeedback"></div>
+  </div>
+</dialog></div>
 <!-- 统计 -->
 <div aria-label="统计" class="tab-content" id="tab-stats">
 <div class="card"><h2>▤ 总览</h2><div class="status-grid" id="statsGrid"></div></div>
@@ -152,7 +246,7 @@
 </div></details>
 <details class="card config-section">
 <summary>◉ 直播配置</summary><div class="config-body">
-<label><input class="check-control" id="live_enabled" onchange="toggleLiveConfig()" type="checkbox"/> 启用直播功能</label>
+<label><input class="check-control" id="live_enabled" onchange="toggleLiveConfig()" type="checkbox"/> 启用 B 站弹幕互动</label>
 <div id="liveConfigPanel" style="display:none;">
 <label for="live_topic">默认直播话题</label><input id="live_topic" placeholder="今天和大家随便聊聊~" type="text"/>
 <label for="sister_name">妹妹名字</label><input id="sister_name" placeholder="小莓" type="text"/>
@@ -194,38 +288,177 @@
 <div class="card"><h2>▤ 已有知识</h2><div id="knowledgeList"></div></div>
 </div>
 <!-- 直播 -->
-<div aria-label="直播" class="tab-content" id="tab-live">
-<div class="card">
-<h2>⚙ B站直播配置</h2>
-<label for="bili_room_id">直播间房间号</label><input id="bili_room_id" placeholder="输入你的直播间号" type="text"/>
-<label for="bili_cookie">Cookie（F12→控制台→document.cookie）</label><input id="bili_cookie" placeholder="粘贴完整cookie" type="password"/>
-<label for="bili_uid">B站UID</label><input id="bili_uid" placeholder="你的B站UID" type="text"/>
-<label for="bili_admin_users_live">B站管理员ID（逗号分隔）</label><input id="bili_admin_users_live" placeholder="管理员ID" type="text"/>
-<label for="bili_blacklist_users_live">B站黑名单ID（逗号分隔）</label><input id="bili_blacklist_users_live" placeholder="黑名单ID" type="text"/>
-<button class="btn" onclick="saveBiliConfig()">▫ 保存B站配置</button>
-</div>
-<div class="card">
-<h2>◉ 推流配置</h2>
-<label for="live_rtmp_url">RTMP 推流地址</label><input id="live_rtmp_url" placeholder="rtmp://live-push.bilivideo.com/live-bvc/" type="text"/>
-<label for="live_rtmp_key">推流密钥</label><input id="live_rtmp_key" placeholder="从B站直播设置中获取" type="password"/>
-<label for="live_ffmpeg_path">FFmpeg 路径</label><input id="live_ffmpeg_path" placeholder="ffmpeg" type="text"/>
-<button class="btn sm" onclick="saveLiveStreamConfig()">▫ 保存推流配置</button>
-</div>
-<div class="card">
-<h2>◉ 直播控制</h2>
-<p>状态：<span id="liveStatusText2">离线</span></p>
-<p>观众：<span id="liveViewers2">0</span> | 点赞：<span id="liveLikes2">0</span></p>
-<label><input class="check-control" id="live_with_stream" type="checkbox"/> 启用视频推流</label>
-<button class="btn" onclick="startLiveFromPage()">► 一键开播</button>
-<button class="btn ghost" onclick="endLiveFromPage()">□ 下播</button>
-<button class="btn sm ghost" onclick="switchSisFromPage()">● 换妹妹</button>
-<button class="btn sm ghost" onclick="switchSisterFromPage()">◆ 换姐姐</button>
-</div>
-<div class="card">
-<h2>▫ 弹幕互动记录</h2>
-<div id="liveDanmakuLog" style="max-height:300px;overflow-y:auto;font-family:monospace;font-size:0.82rem;background:var(--glass);padding:10px;border-radius:8px;"></div>
-</div>
-</div>
+<section aria-label="直播" class="tab-content" id="tab-live">
+  <div class="air-strip">
+    <div class="air-metrics">
+      <div><svg class="i" aria-hidden="true"><use href="#i-chat"/></svg>弹幕<b id="airTotal">0</b></div>
+      <div><svg class="i" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 10h2v4H3zM9 5v14m6-16v18m6-12v6"/></svg>回复<b id="airReplies">0</b></div>
+      <div><svg class="i" aria-hidden="true"><use href="#i-chart"/></svg>人气<b id="airHeat">—</b></div>
+      <div><svg class="i" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 20 4 12C-1 6 7 0 12 6c5-6 13 0 8 6Z"/></svg>点赞<b id="airLikes">—</b></div>
+    </div>
+    <div class="air-actions">
+      <button class="btn sm ghost" id="airObs" title="复制透明 VRM 浏览器源"><svg class="i" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 8V3h12v12h-5"/><path d="M3 9h12v12H3Z"/></svg>复制 OBS 地址</button>
+      <button class="btn sm ghost" id="airSettings"><svg class="i" aria-hidden="true"><use href="#i-config"/></svg>直播设置</button>
+    </div>
+  </div>
+  <div class="air-layout">
+    <article class="air-deck">
+      <div class="air-sources" role="group" aria-label="本机预览来源">
+        <button data-air-source="avatar" aria-pressed="true"><svg class="i" aria-hidden="true"><use href="#i-model"/></svg>人物</button>
+        <button data-air-source="window" aria-pressed="false"><svg class="i" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 4h20v13H2zM7 21h10m-5 0v-4"/></svg>窗口</button>
+        <button data-air-source="audio" aria-pressed="false"><svg class="i" aria-hidden="true" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4M8 22h8"/></svg>音频</button>
+        <button data-air-source="video" aria-pressed="false"><svg class="i" aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M10 9v6l5-3Z"/></svg>视频</button>
+      </div>
+      <div class="air-screen" id="airScreen" data-source="avatar">
+        <div class="air-grid"></div>
+        <svg class="air-orbit" aria-hidden="true" viewBox="0 0 600 600" fill="none" stroke="currentColor">
+          <circle cx="300" cy="300" r="260" stroke-opacity=".26"/>
+          <circle cx="300" cy="300" r="254" stroke-dasharray="1 6" stroke-width="6"/>
+          <circle cx="300" cy="300" r="240" stroke-dasharray="65 8 5 8 290 1" stroke-width="2"/>
+          <circle cx="300" cy="300" r="219" stroke-dasharray="1 11" stroke-width="2"/>
+          <circle cx="300" cy="300" r="183" stroke-opacity=".28"/>
+          <path d="M0 300h142M458 300h142M300 0v80" stroke-dasharray="8 4"/>
+          <path d="M77 265a226 226 0 0 1 93-150M523 335a226 226 0 0 1-93 150" stroke="#ffe980" stroke-width="4"/>
+          <g fill="#fff9c0"><circle cx="42" cy="270" r="4"/><circle cx="560" cy="300" r="4"/><circle cx="458" cy="120" r="4"/></g>
+        </svg>
+        <video id="airVideo" playsinline hidden></video>
+        <audio id="airAudio" preload="metadata"></audio>
+        <iframe id="airFrame" title="直播人物预览" allow="autoplay"></iframe>
+        <div class="air-shade"></div>
+        <div class="air-monitor">
+          <span id="airState" role="status">待机</span><time id="airTimer">00:00:00</time>
+          <button id="airFull" aria-label="全屏预览" title="全屏预览"><svg class="i" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 9V3h6M15 3h6v6M3 15v6h6M15 21h6v-6"/></svg></button>
+          <button id="airReset" aria-label="还原镜头" title="还原镜头"><svg class="i" aria-hidden="true"><use href="#i-reset"/></svg></button>
+          <a href="/vrm" target="_blank" rel="noopener" aria-label="打开 OBS 透明人物源" title="打开 OBS 透明人物源"><svg class="i" aria-hidden="true"><use href="#i-exit"/></svg></a>
+        </div>
+        <div id="airLoad" role="status">正在准备人物…</div>
+        <div class="air-lower">
+          <div class="air-talent"><span>CAM 01 &nbsp; / &nbsp; VRM</span><strong id="airName">Chocolat</strong></div>
+          <div class="air-personas" role="group" aria-label="主持角色">
+            <button id="airSister" aria-pressed="true">姐姐</button>
+            <button id="airSis" aria-pressed="false">妹妹</button>
+          </div>
+        </div>
+        <div id="airLyric" hidden></div>
+        <button type="button" id="airPin" hidden title="点击取消置顶"></button>
+      </div>
+      <div id="airPresence" role="group" aria-label="角色状态" hidden>
+        <span><svg aria-hidden="true" viewBox="0 0 20 20"><path d="M1 10Q10-3 19 10Q10 23 1 10Z"/><circle cx="10" cy="10" r="3"/></svg>注意力<b id="airFocus">镜头</b></span>
+        <span>心情<b id="airMood">松弛</b></span>
+        <span>活力<i id="airEnergy" role="meter" aria-label="角色活力" aria-valuemin="0" aria-valuemax="100" aria-valuenow="36"></i></span>
+      </div>
+      <div class="air-control">
+        <div class="air-profile">
+          <label for="airPerson">主持人格</label>
+          <select id="airPerson"><option value="default">原设</option></select>
+          <span id="airAbilities"></span>
+        </div>
+        <section id="airProgram" hidden aria-label="直播导演">
+          <div class="air-plan"><span id="airKind"></span><strong id="airSegment"></strong>
+            <time id="airCountdown"></time><button id="airAdvance" type="button" class="btn ghost sm">下一段</button>
+          </div>
+          <div id="airPlanNote"></div><div id="airBallot" hidden>
+            <button type="button" id="airVoteA"></button><button type="button" id="airVoteB"></button>
+          </div>
+          <progress id="airProgress" max="100" aria-label="环节进度"></progress>
+        </section>
+        <div id="airMedia" hidden>
+          <input hidden type="file" id="airFile" multiple/><input hidden type="file" id="airLrc" accept=".lrc,text/plain"/>
+          <button class="btn sm ghost" id="airPick"></button>
+          <button class="btn sm ghost" id="airWords" hidden>导入 LRC</button>
+          <label id="airLipChoice" hidden title="按音量驱动预览口型，适合带人声的音轨"><input id="airLip" type="checkbox"/>跟唱口型</label>
+          <span id="airTrack"></span>
+          <div id="airPlayer" hidden>
+            <button id="airPlay">播放</button><button id="airNext">下一个</button>
+            <input type="range" min="0" max="1000" value="0" aria-label="播放进度" id="airSeek"/>
+            <time id="airPosition"></time><button id="airUnload">移除</button>
+          </div>
+        </div>
+        <div class="air-row"><label for="airTopic" id="airTopicLabel">她现在在做什么</label><span id="airHint"></span></div>
+        <div class="air-title"><input id="airTopic" maxlength="180" placeholder="自由描述活动、进度或希望她怎么和观众互动…"/><button id="airApply" class="btn ghost sm" hidden>更新</button></div>
+        <div class="air-transport">
+          <div class="air-modes" role="group" aria-label="直播模式">
+            <button id="airLocal" aria-pressed="true">本地彩排</button><button id="airRoom" aria-pressed="false">B 站互动</button>
+          </div>
+          <button class="btn" id="airGo" disabled>开始彩排</button>
+        </div>
+        <div class="air-flags">
+          <label id="airAILabel"><input type="checkbox" id="airAI"/>使用主 AI 主持</label>
+          <label id="airConsent" hidden><input type="checkbox" id="airAuto"/>公开发送回复</label>
+        <label id="airVoiceLabel" hidden><input type="checkbox" id="airVoice"/>播报语音（需 TTS）</label>
+        </div>
+      </div>
+    </article>
+    <article class="air-chat">
+      <header><h2><svg class="i" aria-hidden="true"><use href="#i-live"/></svg>弹幕互动</h2><span id="airSource">本地预览</span></header>
+      <div class="air-hosting" role="group" aria-label="谁来主持">
+        <button data-control="auto" aria-pressed="true">她主持</button>
+        <button data-control="together" aria-pressed="false">一起主持</button>
+        <button data-control="manual" aria-pressed="false">我接管</button>
+      </div>
+      <div id="airDirection" role="status"></div>
+      <details id="airRuntime" hidden>
+        <summary><span id="airRunName">本场</span><span id="airUsage"></span><span id="airBacklog"></span></summary>
+        <div id="airBreakdown"></div>
+        <div id="airOutcomes"></div>
+      </details>
+      <div class="air-filters" role="group" aria-label="筛选互动记录">
+        <button data-air-role="all" aria-pressed="true">全部</button>
+        <button data-air-role="viewer" aria-pressed="false">观众</button>
+        <button data-air-role="host" aria-pressed="false">主播</button>
+        <button id="airFollow" aria-pressed="true" title="自动滚动到最新一条">↓ 跟随</button>
+      </div>
+      <div class="air-feed" id="airFeed" tabindex="0" role="log" aria-label="弹幕互动记录" aria-live="polite"></div>
+      <form id="airPartner" hidden>
+        <input id="airPartnerText" required maxlength="120" placeholder="说一句，让她接话…" aria-label="我的主持内容" autocomplete="off"/>
+        <button class="btn sm ghost">加入</button>
+      </form>
+      <div class="air-compose" id="airCompose">
+        <div class="air-samples"><button data-air-text="晚上好，我来了！">打招呼</button><button data-air-text="今天也好可爱！">夸夸她</button><button data-air-text="现在在做什么？">问进度</button></div>
+        <form id="airForm">
+          <input id="airNick" aria-label="模拟观众昵称" placeholder="观众昵称" maxlength="20" autocomplete="off"/>
+          <input id="airText" aria-label="模拟弹幕" placeholder="输入一条模拟弹幕…" required maxlength="120" autocomplete="off"/>
+          <button class="btn" id="airSend">发送</button>
+        </form>
+        <small id="airFootnote">本地规则彩排 · 不调用模型，不发到 B 站</small>
+      </div>
+      <div id="airRemoteTip" hidden></div>
+    </article>
+  </div>
+  <dialog id="airDialog" aria-labelledby="airDialogTitle">
+    <form id="airOptions">
+      <header><h2 id="airDialogTitle">直播设置</h2><button type="button" id="airClose" aria-label="关闭">×</button></header>
+      <div class="air-fields">
+        <label><input id="airEnabled" type="checkbox"/>启用 B 站弹幕互动</label>
+        <div class="air-pair">
+          <label>直播间号<input id="bili_room_id" inputmode="numeric" pattern="[0-9]+" placeholder="房间号"/></label>
+          <label>主播 UID<input id="bili_uid" inputmode="numeric" pattern="[0-9]+" placeholder="用于排除自己的消息"/></label>
+        </div>
+        <label>登录 Cookie<input id="bili_cookie" type="password" autocomplete="new-password" placeholder="填写自己的登录凭据"/></label>
+        <p>Cookie 等同登录凭据，仅在你信任的本机填写。留空保留已保存的值。</p>
+        <label>忽略的观众 UID<input id="bili_blacklist_users_live" placeholder="多个 UID 用逗号分隔"/></label>
+        <label>每场 AI 调用上限（次）<input type="number" required min="1" max="3000" id="airMaxCalls"/></label>
+        <p>主持、弹幕筛选和生成回复分别计次。用完后只收弹幕，下场重置。语音和服务商重试另计。</p>
+        <details><summary>主持与回复</summary>
+          <div class="air-pair">
+            <label>妹妹名字<input id="airAlt" maxlength="18"/></label>
+            <label>弹幕回复字数上限<input type="number" id="airLimit" min="1" max="25"/></label>
+          </div>
+          <label>妹妹人设<textarea id="airPersona" rows="2" maxlength="800"></textarea></label>
+          <label>管理员 UID<input id="bili_admin_users_live" placeholder="多个 UID 用逗号分隔"/></label>
+        </details>
+        <details><summary>OBS 与推流配置</summary>
+          <p>请在 OBS 中添加浏览器源并自行开播。下方参数仅保存，控制台不会启动推流。</p>
+          <label>透明人物源<input readonly id="airObsUrl"/></label>
+          <label>RTMP 地址<input id="live_rtmp_url" placeholder="rtmp://"/></label>
+          <label>推流密钥<input id="live_rtmp_key" type="password" autocomplete="new-password"/></label>
+          <label>FFmpeg 路径<input id="live_ffmpeg_path" placeholder="ffmpeg"/></label>
+        </details>
+      </div>
+      <footer><span id="airConfigInfo" role="status">连接设置在下一场生效</span><button class="btn sm" id="airSave">保存设置</button></footer>
+    </form>
+  </dialog>
+</section>
 <!-- 游戏（Minecraft） -->
 <div aria-label="游戏" class="tab-content" id="tab-game">
 <div class="card">
