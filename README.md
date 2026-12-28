@@ -37,6 +37,8 @@ python main.py
 模板默认只启用本机控制台和 Web 管理界面。QQ、B站、Minecraft、语音和虚拟形象按需配置后启用。
 无需 API Key 也可以打开控制台；AI 对话需要配置有效密钥。
 
+已经装过、想更新到新版：见[更新电脑上的 MYBOT](docs/LOCAL_UPDATE.md)。
+
 离线回归测试：`python -m unittest discover -s tests -v`（无需平台服务或 LLM API Key）。
 
 ## 🏗️ 架构说明
