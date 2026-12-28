@@ -3,15 +3,20 @@ import json
 import os
 import socket
 import threading
+import time
 import unittest
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
+import httpx
+from openai import NotFoundError
+
 from adapters.onebot_adapter import OneBotAdapter
 from core import env_tools, skills, tools, web_tools
 from core.agent_manager import AgentManager
 from core.ai_backend import AIBackend
+from core.personas import Persona
 
 
 def names():
@@ -61,9 +66,10 @@ class SwitchTests(ToolCase):
     def test_yaml_off_and_gate(self):
         tools.configure({"tools": {"chat": {"mode": False}}})
         self.assertEqual(tools.chat_mode(), "off")
-        for text in ("帮我搜一下显卡", "看看 https://example.com", "明天天气怎么样", "12*7 是多少"):
+        for text in ("帮我搜一下显卡", "看看 https://example.com", "明天天气怎么样", "12*7 是多少", "用google找找"):
             self.assertTrue(tools.wants_tools(text), text)
-        for text in ("你好呀", "我今天好累", "喜欢你", "帮我去 mc 坐标查一下"):
+        for text in ("你好呀", "我今天好累", "喜欢你", "帮我去 mc 坐标查一下", "帮我查mc服务器",
+                     "[CQ:image,file=a.jpg,url=https://multimedia.example/x]哈哈"):
             self.assertFalse(tools.wants_tools(text), text)
 
 
@@ -101,12 +107,22 @@ class SearchTests(ToolCase):
         self.assertIn("https://d.example", result)
         self.assertNotIn("/go/v1", result)
 
+    def test_unreachable_free_search_explains_itself_in_time(self):
+        client = Mock()
+        client.text.side_effect = lambda *a, **k: time.sleep(1)
+        started = time.monotonic()
+        with patch.dict("sys.modules", {"ddgs": SimpleNamespace(DDGS=Mock(return_value=client))}):
+            with self.assertRaises(web_tools.SearchError) as caught:
+                web_tools._ddgs("一", 5, 0.1)
+        self.assertLess(time.monotonic() - started, 0.9)
+        self.assertIn("超时", str(caught.exception))
+
     def test_missing_dependency_fallback_and_limit(self):
         with patch.dict("sys.modules", {"ddgs": None, "duckduckgo_search": None}):
             self.assertIn("pip install", tools.web_search("一"))
         os.environ["MYBOT_TAVILY_API_KEY"] = "t"
         with patch("core.web_tools.requests.post", return_value=response(status=432)), \
-                patch.dict(web_tools.PROVIDERS, {"ddgs": ("免费", lambda q, n: [("题", "https://c.example", "")],
+                patch.dict(web_tools.PROVIDERS, {"ddgs": ("免费", lambda q, n, s: [("题", "https://c.example", "")],
                                                           lambda: True, "")}):
             self.assertIn("https://c.example", tools.web_search("二"))
             tools.configure({"tools": {"web_search": {"daily_limit": 1}}})
@@ -133,6 +149,40 @@ class WebpageTests(ToolCase):
         self.assertIn("第一段内容", result)
         self.assertIn("标题：标题", result)
         self.assertNotIn("bad()", result)
+
+    def test_gb2312_page_keeps_rare_characters(self):
+        self.assertIn("喆", web_tools._decode("陶喆".encode("gb18030"), "text/html; charset=gb2312"))
+
+    def test_weather_finds_city_with_suffix_and_prefers_large_place(self):
+        def get(url, params, **kwargs):
+            if "geocoding" in url:
+                rows = {"杭州": [{"name": "小杭州", "latitude": 1, "longitude": 1},
+                               {"name": "杭州", "latitude": 30, "longitude": 120, "population": 9000000}]}
+                return response({"results": rows.get(params["name"])})
+            self.assertEqual(params["latitude"], 30)
+            return response({"current": {"weather_code": 0, "temperature_2m": 9, "apparent_temperature": 8,
+                                         "relative_humidity_2m": 50, "wind_speed_10m": 3},
+                             "daily": {k: [] for k in ("time", "weather_code", "temperature_2m_min",
+                                                       "temperature_2m_max", "precipitation_probability_max")}})
+        for city in ("杭州市", "浙江省杭州市西湖区"):
+            with patch("core.web_tools.requests.get", side_effect=get):
+                self.assertIn("杭州 当前天气：晴", web_tools.open_meteo(city))
+
+    def test_next_address_is_tried_when_the_first_is_down(self):
+        server = socket.create_server(("127.0.0.1", 0))
+        port = server.getsockname()[1]
+
+        def serve():
+            client, _ = server.accept()
+            client.recv(4096)
+            client.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 5\r\n\r\nhello")
+            client.close()
+
+        threading.Thread(target=serve, daemon=True).start()
+        with patch("core.web_tools._public_addresses", return_value=["127.0.0.2", "127.0.0.1"]):
+            result = tools.read_webpage(f"http://site.example:{port}/")
+        server.close()
+        self.assertIn("hello", result)
 
     def test_guarded_connection_can_fetch(self):
         server = socket.create_server(("127.0.0.1", 0))
@@ -227,6 +277,45 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
         tools.configure({"tools": {"calculate": False}})
         output = (await agent._execute_tool_calls([tool_call("calculate", expression="1+1")], user_id="1"))[0]
         self.assertIn("已在配置里关闭", output)
+
+    async def test_empty_arguments_mean_no_arguments(self):
+        agent = self.agent(self.backend())
+        call = tool_call("get_current_time")
+        for arguments in ("", None):
+            call.function.arguments = arguments
+            self.assertIn("当前时间", (await agent._execute_tool_calls([call], user_id="5"))[0])
+
+    async def test_butler_reads_skill_and_page_before_reporting(self):
+        backend = self.backend(message("【调用工具】"), message(calls=[tool_call("use_skill", name="web-research")]),
+                               message(calls=[tool_call("read_webpage", url="https://a.example")]),
+                               message("报告"), message("转述"))
+        with patch.dict(tools.TOOL_MAP, {"read_webpage": lambda url: "网页正文\n很长"}):
+            reply = await self.agent(backend).process_message("交给你了", user_id="5")
+        self.assertEqual(reply, "转述")
+        self.assertIn("报告", self.create.await_args.kwargs["messages"][-1]["content"])
+
+    async def test_active_butler_does_not_dump_raw_page(self):
+        backend = self.backend(message(calls=[tool_call("read_webpage", url="https://a.example")]), message("总结"))
+        agent = self.agent(backend)
+        agent._sub_active_sessions.add("s")
+        with patch.dict(tools.TOOL_MAP, {"read_webpage": lambda url: "网页正文\n很长"}):
+            self.assertEqual(await agent.process_message("读一下", user_id="5", session_id="s"), "总结")
+
+    async def test_persona_permissions_still_apply(self):
+        persona = Persona("custom", "测试", "冷静", ("calculate",), ())
+        backend = self.backend(message("【调用工具】"), message(calls=[tool_call("web_search", query="x")]),
+                               message("办不了"), message("好"))
+        blocked = Mock()
+        with patch.dict(tools.TOOL_MAP, {"web_search": blocked}):
+            await self.agent(backend).process_message("帮我搜一下显卡", user_id="5", persona=persona)
+        blocked.assert_not_called()
+        offered = self.create.await_args_list[1].kwargs["tools"]
+        self.assertEqual([m["function"]["name"] for m in offered], ["calculate"])
+
+    async def test_model_without_tool_support_falls_back(self):
+        request = httpx.Request("POST", "https://llm.example")
+        error = NotFoundError("no tools", response=httpx.Response(404, request=request), body=None)
+        self.assertEqual(await self.agent(self.backend(error, message("喵"))).process_message("帮我搜一下", user_id="5"), "喵")
 
     async def test_rounds_are_limited(self):
         backend = self.backend(message(calls=[tool_call("x")]), message("停"))

@@ -93,6 +93,9 @@ llm_sub_model: "deepseek-reasoner"
 adapters:
   onebot_ws_url: "ws://127.0.0.1:6700"  # NapCat
 
+live:
+  enabled: true  # 允许控制台手动连接真实弹幕。默认不发言。
+
 bilibili_live:
   room_id: "1234567"
   cookie: "SESSDATA=xxx;buvid3=xxx"
@@ -128,10 +131,13 @@ avatar:
 - 与好友/群聊对话
 - AI自动回复、工具调用（联网搜索、读网页、天气、本机状态、共享文件夹，见 [工具与技能](docs/TOOLS_AND_SKILLS.md)）
 
-### 2. B站直播助手
-- 监听弹幕互动
-- AI实时回复
-- 驱动虚拟形象表情
+### 2. B 站直播助手
+- 在「直播」页自由填写活动，可由她主持、一起主持或由你接管
+- 忙时优先排队处理观众提问，连续失败时暂停。每场默认最多 60 次模型调用，可在直播设置调整
+- [框架评估与下一步](docs/FRAMEWORK_REVIEW.md)记录了当前的自动化边界、记忆隔离、场次调度和建议的验收场景
+- 支持离线彩排、B 站弹幕监听、可选的主 AI 主持、语音与公开回复
+- 控制台和 OBS 半身机位共享 VRM 眼神、表情、手势和口型，详见 [直播控制台](docs/LIVE_STUDIO.md)
+- 在「对话 → 人格与记忆」管理[不同口吻、观点和阅读偏好](docs/PERSONAS.md)，也可以查看[独处与本地工作区](docs/AUTONOMY.md)里的目标和作品
 
 ### 3. Minecraft AI玩家
 - 连接服务器
@@ -217,7 +223,7 @@ __commands__ = {
 - `GET /api/config` 返回的密钥类字段（API Key、Cookie、推流密钥等）显示为 `********`；保存时保持 `********` 不变即表示沿用原值。
 
 ### 对话记忆
-- 对话历史和长期记忆按会话隔离：QQ 私聊按“平台 + QQ 号”，群聊按“平台 + 群号 + QQ 号”，B 站弹幕按 UID，控制台聊天单独一份。
+- 对话历史和长期记忆按会话隔离：QQ 私聊按“平台 + QQ 号”，群聊按“平台 + 群号 + QQ 号”，B 站弹幕按房间和 UID，控制台聊天单独一份。
 - 开启 `memory.enabled` 时，记忆保存在 `data/memory/sessions/` 下，每个会话一个文件。旧版本共用的 `data/memory/main.json` 不再读取。
 - 同时启用 SQLite 用户记忆库 `data/memory/user_memory.db`：个人区域按“平台:账号”记人（改名、换群不会认成两个人），共享日记跨群记事件并按遗忘曲线衰减/升级/归档；xp、18+ 内容只进个人区域、默认只在私聊带出。详见 [docs/USER_MEMORY.md](docs/USER_MEMORY.md)。
 

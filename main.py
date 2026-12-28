@@ -18,7 +18,8 @@ def _load_dotenv():
     if not os.path.exists(env_path):
         return
     try:
-        with open(env_path, "r", encoding="utf-8") as f:
+        # utf-8-sig：记事本保存的文件开头可能带 BOM，否则第一行的 key 会读不到
+        with open(env_path, "r", encoding="utf-8-sig") as f:
             for line in f:
                 line = line.strip()
                 if not line or line.startswith("#") or "=" not in line:
@@ -49,16 +50,11 @@ async def main():
     bot = Bot()
     set_bot_instance(bot)
 
-    # 加载插件
-    print("[main] 正在加载插件...")
-    bot.plugin_manager.load_all()
-    print(f"[main] 已加载插件: {list(bot.plugin_manager.plugins.keys())}")
-
     # 加载适配器
     await load_adapters(bot)
 
     # 启动 Bot
-    asyncio.create_task(bot.run())
+    bot_task = asyncio.create_task(bot.run())
     print("🎯 Bot 正在运行...")
 
     # 启动 Web 服务（默认只监听本机；需要局域网访问时设置 MYBOT_WEB_HOST 或 agents.yaml 的 web.host）
@@ -79,7 +75,12 @@ async def main():
     config = uvicorn.Config(app, host=host, port=port, log_level="info", access_log=True)
     _install_access_log_redaction()
     server = uvicorn.Server(config)
-    await server.serve()
+    try:
+        await server.serve()
+    finally:
+        bot_task.cancel()
+        await asyncio.gather(bot_task, return_exceptions=True)
+        await bot.shutdown()
 
 
 def _get_web_bind():
@@ -160,29 +161,7 @@ async def load_adapters(bot: Bot):
     except Exception as e:
         print(f"⚠️ 控制台适配器加载失败: {e}")
 
-    # ---- 4. B站直播 ----
-    bili_cfg = config.get("bilibili_live", {})
-    if bili_cfg.get("room_id") and bili_cfg.get("cookie"):
-        try:
-            from adapters.bilibili_live_adapter import BilibiliLiveAdapter
-            if agent_manager is None:
-                print("[B站直播] ❌ agent_manager 为 None，B站适配器将无法工作！")
-            else:
-                adapter = BilibiliLiveAdapter(
-                    room_id=bili_cfg["room_id"],
-                    cookie=bili_cfg["cookie"],
-                    uid=bili_cfg.get("uid", ""),
-                    agent_manager=agent_manager
-                )
-                bot.add_adapter(adapter)
-                agent_manager.set_bili_adapter(adapter)
-                print(f"✅ B站直播适配器已加载: 房间 {bili_cfg['room_id']}")
-        except Exception as e:
-            print(f"⚠️ B站直播适配器加载失败: {e}")
-            import traceback
-            traceback.print_exc()
-    else:
-        print("ℹ️ B站直播适配器未配置（需要 room_id 和 cookie）")
+    # ---- 4. B 站适配器由直播控制台按场次创建，彩排和启动时都不连接外部房间。 ----
 
     # ---- 5. Minecraft 真实玩家适配器 ----
     mc_cfg = config.get("minecraft", {})

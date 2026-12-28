@@ -364,7 +364,8 @@ class UserMemoryStore:
     def _retention_of(self, row, now: float) -> float:
         return retention(row["strength"], row["tier"], row["mention_count"], row["last_mentioned_at"], now)
 
-    def find_matching_event(self, subject_uid: str, action: str, obj: str = "", object_uid: str = None):
+    def find_matching_event(self, subject_uid: str, action: str, obj: str = "", object_uid: str = None,
+                            *, scope: str = ""):
         """结构化比对：同一个人 + 同一类动作 + 涉及的对象相近，才算同一件事。"""
         target = normalize(action) + "|" + normalize(obj)
         best, best_score = None, 0.0
@@ -373,6 +374,8 @@ class UserMemoryStore:
                 "SELECT * FROM diary_events WHERE subject_uid=? AND IFNULL(object_uid,'')=?",
                 (subject_uid, object_uid or "")).fetchall()
         for row in rows:
+            if row["scope"] == "private" and scope != "private":
+                continue
             if normalize(obj) and not row["object_norm"]:
                 continue
             score = similarity(target, row["action_norm"] + "|" + row["object_norm"])
@@ -392,7 +395,7 @@ class UserMemoryStore:
             return None, "rejected"
         if is_sensitive(action, obj, fact):
             return self.add_private_event(subject_uid, "nsfw", fact, sensitive=True), "private"
-        existing = self.find_matching_event(subject_uid, action, obj, object_uid)
+        existing = self.find_matching_event(subject_uid, action, obj, object_uid, scope=scope)
         if existing:
             self.mention(existing["id"], by_uid=by_uid or subject_uid, scope=scope)
             return existing["id"], "mentioned"
@@ -415,7 +418,8 @@ class UserMemoryStore:
         now = self.clock()
         with self._lock, self._conn:
             row = self._conn.execute("SELECT * FROM diary_events WHERE id=?", (event_id,)).fetchone()
-            if row is None:
+            if row is None or (row["scope"] == "private" and
+                               (scope != "private" or row["subject_uid"] != by_uid)):
                 return None
             current = self._retention_of(row, now)
             counted = (now - row["last_mentioned_at"]) >= MENTION_COOLDOWN_SECONDS or row["tier"] == "archived"
@@ -470,20 +474,26 @@ class UserMemoryStore:
                     archived += 1
         return {"archived": archived}
 
-    def _events_mentioned_in(self, text: str, speaker_uid: str = "") -> list:
+    def _visible_aliases(self, uid, private_owner):
+        return [a["alias"] for a in self.aliases(uid) if a["scope"] != "private" or uid == private_owner]
+
+    def _events_mentioned_in(self, text: str, speaker_uid: str = "", *, private_chat=False) -> list:
         """消息里提到的旧事件：涉及的对象（≥2 字）出现在消息里，且动作或当事人也对得上。"""
         norm = normalize(text)
         if len(norm) < 2:
             return []
         with self._lock:
-            rows = self._conn.execute("SELECT * FROM diary_events WHERE length(object_norm) >= 2").fetchall()
+            owner = speaker_uid if private_chat else ""
+            rows = self._conn.execute(
+                "SELECT * FROM diary_events WHERE length(object_norm) >= 2 AND (scope!='private' OR subject_uid=?)",
+                (owner,)).fetchall()
         hits = []
         for row in rows:
             if row["object_norm"] not in norm:
                 continue
             action_hit = normalize(row["action"]).rstrip("了") in norm
             person_hit = row["subject_uid"] == speaker_uid or any(
-                normalize(a["alias"]) and normalize(a["alias"]) in norm for a in self.aliases(row["subject_uid"]))
+                normalize(a) and normalize(a) in norm for a in self._visible_aliases(row["subject_uid"], owner))
             if action_hit or person_hit:
                 hits.append(dict(row))
         return hits
@@ -512,7 +522,7 @@ class UserMemoryStore:
             elif status == "private":
                 result["private"].append(event_id)
         if not is_sensitive(text):
-            for row in self._events_mentioned_in(text, uid):
+            for row in self._events_mentioned_in(text, uid, private_chat=scope == "private"):
                 if row["id"] not in touched:
                     self.mention(row["id"], by_uid=uid, scope=scope)
                     result["mentioned"].append(row["id"])
@@ -520,18 +530,18 @@ class UserMemoryStore:
         self.maintain()
         return result
 
-    def events_for(self, uid: str = "", text: str = "", limit: int = 8) -> list:
+    def events_for(self, uid: str = "", text: str = "", limit: int = 8, *, private_chat=False) -> list:
         """挑出和当前对话相关的日记：当事人自己的（按保留度）+ 本条消息提到的（含归档）。"""
         now = self.clock()
         picked = {}
         with self._lock:
             if uid:
                 rows = self._conn.execute(
-                    "SELECT * FROM diary_events WHERE (subject_uid=? OR object_uid=?) AND tier!='archived'",
-                    (uid, uid)).fetchall()
+                    "SELECT * FROM diary_events WHERE (subject_uid=? OR object_uid=?) AND tier!='archived'"
+                    " AND (scope!='private' OR subject_uid=?)", (uid, uid, uid if private_chat else "")).fetchall()
                 for row in rows:
                     picked[row["id"]] = (self._retention_of(row, now), dict(row))
-        for row in self._events_mentioned_in(text, uid) if text else []:
+        for row in self._events_mentioned_in(text, uid, private_chat=private_chat) if text else []:
             current = retention(row["strength"], row["tier"], row["mention_count"], row["last_mentioned_at"], now)
             picked[row["id"]] = (current + 1.0, row)  # 本条消息正在聊的优先
         ranked = sorted(picked.values(), key=lambda x: (x[0], x[1]["last_mentioned_at"]), reverse=True)
@@ -548,26 +558,33 @@ class UserMemoryStore:
         user = self.get_user(uid)
         if not user:
             return ""
-        person = {"账号": uid, "当前昵称": user.get("display_name") or ""}
-        names = [a["alias"] for a in self.aliases(uid)]
+        owner = uid if private_chat else ""
+        names = self._visible_aliases(uid, owner)
+
+        def visible_name(account):
+            aliases = names if account == uid else self._visible_aliases(account, owner)
+            return aliases[0] if aliases else account.split(":", 1)[-1]
+
+        person = {"账号": uid, "当前昵称": visible_name(uid)}
         if len(set(names)) > 1:
             person["曾用昵称"] = list(dict.fromkeys(names))[:6]
-        profile = self.get_profile(uid)
+        # These records do not have per-field provenance. Keep them out of group prompts.
+        profile = self.get_profile(uid) if private_chat else {}
         if profile:
             person["资料"] = profile
-        if user.get("impression"):
+        if private_chat and user.get("impression"):
             person["印象"] = user["impression"]
-        notes = self.list_private_events(uid, include_sensitive=private_chat or include_sensitive_in_group)
+        notes = self.list_private_events(uid) if private_chat or include_sensitive_in_group else []
         if notes:
             person["个人特殊事项"] = [f"[{n['category']}] {n['content']}" for n in notes[:5]]
         lines = []
-        for ev in self.events_for(uid, text, limit):
+        for ev in self.events_for(uid, text, limit, private_chat=private_chat):
             day = time.strftime("%Y-%m-%d", time.localtime(ev["created_at"]))
-            who = self.display_name(ev["subject_uid"])
+            who = visible_name(ev["subject_uid"])
             tag = {"important": "重要", "archived": "印象模糊"}.get(ev["tier"], "")
             fact = f"{who}({ev['subject_uid']}) {ev['action']}{ev['object']}"
             if ev.get("object_uid"):
-                fact += f"（涉及 {self.display_name(ev['object_uid'])}({ev['object_uid']})）"
+                fact += f"（涉及 {visible_name(ev['object_uid'])}({ev['object_uid']})）"
             lines.append(f"{day}{' [' + tag + ']' if tag else ''} {fact}")
         if len(person) <= 2 and not lines:
             return ""

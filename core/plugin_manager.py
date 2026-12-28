@@ -192,8 +192,9 @@ class Plugin:
     async def stop(self):
         """停止插件（取消定时任务）"""
         if self.schedule_task:
-            self.schedule_task.cancel()
-            self.schedule_task = None
+            task, self.schedule_task = self.schedule_task, None
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
 
 class PluginManager:
@@ -217,18 +218,14 @@ class PluginManager:
 
         for filename in os.listdir(self.base_path):
             if filename.endswith(".py") and not filename.startswith("_") and filename != "__init__.py":
-                name = filename[:-3]
-                try:
-                    mod = importlib.import_module(f"{self.plugin_folder}.{name}")
-                    self.plugins[name] = Plugin(name, mod, self)
-                    print(f"[插件] 已加载: {name}")
-                except Exception as e:
-                    print(f"[插件] 加载失败 {name}: {e}")
+                self.load_plugin(filename[:-3])
 
     def load_plugin(self, name: str) -> bool:
         """
-        动态加载单个插件
+        动态加载单个插件。重复发现时保留原实例，避免重复启动定时任务。
         """
+        if name in self.plugins:
+            return True
         try:
             mod = importlib.import_module(f"{self.plugin_folder}.{name}")
             self.plugins[name] = Plugin(name, mod, self)

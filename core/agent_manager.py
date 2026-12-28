@@ -16,7 +16,7 @@ from datetime import datetime
 from typing import Optional
 
 import pygame
-from openai import BadRequestError
+from openai import BadRequestError, NotFoundError, UnprocessableEntityError
 
 from .ai_backend import AIBackend
 from .user_memory import UserMemoryStore
@@ -26,6 +26,7 @@ from .tools import TOOLS_META, TOOL_MAP
 from .knowledge import KnowledgeBase
 from .affection import AffectionManager
 from .live_engine import LiveEngine
+from .personas import PRESETS
 from .tts_engine import TTSEngine
 from .content_filter import ContentFilter
 from .stt_engine import STTEngine
@@ -326,6 +327,7 @@ class AgentManager:
                 "api_key": api_key, "api_base": api_base,
                 "main_model": main_model, "sub_model": sub_model,
                 "main_persona": main_persona, "sub_persona": sub_persona,
+                "stage_hints": main_persona[len(config.get("main_persona", "")):],
                 "memory_path": memory_path,
             }
             self._retire_all_sessions()
@@ -384,7 +386,7 @@ class AgentManager:
         """autonomy.enabled 为 true 时才加载并启动；出错只记日志，不影响聊天。"""
         section = (config or {}).get("autonomy")
         enabled = isinstance(section, dict) and section.get("enabled") is True
-        if not enabled and not self._autonomy_loaded:
+        if not enabled and not getattr(self, "_autonomy_loaded", False):
             return
         try:
             from . import autonomy
@@ -514,21 +516,30 @@ class AgentManager:
         """管理员名单，加上本机控制台和已登录的 Web 控制台"""
         return user_id in ("web_console", "console_user") or self.is_admin(user_id)
 
-    async def _chat_with_tools(self, user_message: str, backend: AIBackend, user_id: str, extra_context: str):
-        """普通聊天直接用工具。模型接口不支持工具时返回 None，由调用方改走普通回复。"""
-        available = tools.chat_tools(self.can_use_admin_tools(user_id))
+    async def _chat_with_tools(self, user_message: str, backend: AIBackend, user_id: str, extra_context: str,
+                               *, every: bool = False, allowed=None, max_rounds: int = None):
+        """
+        让模型边用工具边回答。every=True 是管家流程，可用全部工具（受 allowed 限制），并按顺序执行。
+        没有可用工具，或模型接口不支持工具时返回 None，由调用方改走普通回复。
+        """
+        admin = self.can_use_admin_tools(user_id)
+        if every:
+            available = [m for m in self._persona_tools(allowed)
+                         if admin or m["function"]["name"] not in tools.ADMIN_TOOLS]
+        else:
+            available = tools.chat_tools(admin)
         if not available:
             return None
 
         async def execute(call):
-            return (await self._execute_tool_calls([call], user_id=user_id))[0]
+            return (await self._execute_tool_calls([call], user_id=user_id, allowed=allowed))[0]
 
         try:
             result = await backend.chat_with_tools(
-                user_message, available, execute, extra_context=extra_context + tools.TOOL_RULES,
-                max_rounds=tool_settings.number("chat", "max_rounds", 3, 1, 6),
-                max_seconds=tool_settings.number("chat", "max_seconds", 25, 5, 60))
-        except BadRequestError as e:
+                user_message, available, execute, extra_context=extra_context + tools.tool_rules(),
+                max_rounds=max_rounds or tool_settings.number("chat", "max_rounds", 3, 1, 6),
+                max_seconds=tool_settings.number("chat", "max_seconds", 25, 5, 60), parallel=not every)
+        except (BadRequestError, NotFoundError, UnprocessableEntityError) as e:
             logger.warning(f"当前模型接口不接受工具调用，改为普通回复: {e}")
             return None
         ws.stats["total_tokens"] += result["tokens"]
@@ -593,12 +604,16 @@ class AgentManager:
                 return True
         return False
 
-    async def _execute_tool_calls(self, tool_calls, user_id: str = None) -> list:
+    async def _execute_tool_calls(self, tool_calls, user_id: str = None, *, allowed=None) -> list:
         outputs = []
         for tc in tool_calls:
             func_name = tc.function.name
+            if allowed is not None and func_name not in allowed:
+                outputs.append("当前人格未授权这个工具，已跳过")
+                continue
             try:
-                args = json.loads(tc.function.arguments)
+                # 无参数的工具，不少模型给的是空字符串而不是 {}
+                args = json.loads((tc.function.arguments or "").strip() or "{}")
             except (json.JSONDecodeError, TypeError, ValueError):
                 outputs.append(f"{func_name}：参数不是合法 JSON，已跳过")
                 continue
@@ -815,7 +830,7 @@ class AgentManager:
         if not self.tts or not self.tts.enabled:
             return False
 
-        audio_file = None
+        audio_file = channel = None
         try:
             audio_file = await self.tts.synthesize(text)
             if not audio_file or not os.path.exists(audio_file):
@@ -877,6 +892,10 @@ class AgentManager:
                                        "weights": {k: round(float(weights.get(k, 0.0)), 3) for k in VISEME_KEYS}})
                 await asyncio.sleep(frame_dt)
             return True
+        except asyncio.CancelledError:
+            if channel is not None:
+                channel.stop()
+            raise
         except Exception as e:
             logger.error(f"[TTS] 播放失败: {e}")
             return False
@@ -951,7 +970,8 @@ class AgentManager:
     async def process_message_stream(self, user_message: str, user_id: str = "",
                                        at_bot: bool = False, is_group: bool = False,
                                        session_id: str = "", user_name: str = "",
-                                       platform: str = "", group_id: str = ""):
+                                       platform: str = "", group_id: str = "", live_context: str = "",
+                                       live_directions: Optional[dict] = None):
         if self.main_ai is None:
             yield "AI 未配置，请填写 API Key"
             return
@@ -980,17 +1000,25 @@ class AgentManager:
         ws.stats["total_messages"] += 1
         today = datetime.now().strftime("%Y-%m-%d")
         ws.stats["daily_messages"][today] = ws.stats["daily_messages"].get(today, 0) + 1
-        store_uid = UserMemoryStore.make_uid(self._memory_platform(platform, session_id), user_id) \
-            if self.user_memory is not None and user_id else ""
-        self._extract_memory(user_message, main_backend, store_uid=store_uid)
-        memory_ctx = self._user_memory_context(user_message, user_id, user_name, platform,
-                                               group_id, is_group, session_id)
-        memory_kwargs = {"extra_context": memory_ctx} if memory_ctx else {}
+        # 直播只读取该房间和 UID 的会话，不把共享日记或私聊资料带上公屏。
+        if live_context:
+            memory_kwargs = {"extra_context": live_context}
+            if self.live_engine.persona.key != "default":
+                memory_kwargs["standalone_voice"] = True
+        else:
+            store_uid = UserMemoryStore.make_uid(self._memory_platform(platform, session_id), user_id) \
+                if self.user_memory is not None and user_id else ""
+            self._extract_memory(user_message, main_backend, store_uid=store_uid)
+            memory_ctx = self._user_memory_context(user_message, user_id, user_name, platform,
+                                                   group_id, is_group, session_id)
+            memory_kwargs = {"extra_context": memory_ctx} if memory_ctx else {}
 
         self._speaking = True
         full_reply = ""
         sentence_buffer = ""
 
+        # Public replies are spoken by LiveHost only after filtering and delivery.
+        silent = bool(live_context)
         tag_filter = exprmod.StreamTagFilter()
         first_sentence = True
         self._set_thinking(True)
@@ -1008,16 +1036,22 @@ class AgentManager:
                 if any(p in chunk for p in ["。", "！", "？", "?", "!", "\n"]):
                     # 标签还没收完整时先不切句，避免把半个标签送进 TTS 念出来
                     if sentence_buffer.strip() and not exprmod.has_open_tag(sentence_buffer):
-                        await self._speak_with_expressions(sentence_buffer, first_in_reply=first_sentence)
+                        if not silent:
+                            await self._speak_with_expressions(sentence_buffer, first_in_reply=first_sentence)
                         first_sentence = False
                         sentence_buffer = ""
 
             rest = tag_filter.flush()
             if rest:
                 yield rest
-            if sentence_buffer.strip():
+            if sentence_buffer.strip() and not silent:
                 await self._speak_with_expressions(sentence_buffer, first_in_reply=first_sentence)
 
+            if live_context:
+                if live_directions is not None:
+                    from .live_host import stage_directions
+                    live_directions.update(stage_directions(full_reply))
+                return
             # 执行动画指令并去掉所有标签
             full_reply, _ = self._parse_ai_commands(full_reply)
             full_reply = exprmod.strip_tags(full_reply)
@@ -1031,12 +1065,14 @@ class AgentManager:
         finally:
             self._set_thinking(False)
             self._speaking = False
+            self.last_chat_at = time.time()
 
     # ---------- 非流式处理 ----------
     async def process_message(self, user_message: str, user_id: str = "",
                               at_bot: bool = False, is_group: bool = False,
                               session_id: str = "", user_name: str = "",
-                              platform: str = "", group_id: str = "") -> str:
+                              platform: str = "", group_id: str = "", *,
+                              persona=None, diary_context="", mind=None) -> str:
         """
         user_id：发消息的用户（用于黑名单、好感度）
         session_id：会话标识，决定对话历史和长期记忆归属；不传时按 user_id 隔离
@@ -1051,8 +1087,11 @@ class AgentManager:
         if not self.should_respond(at_bot, is_group):
             return ""
 
+        persona = persona or PRESETS["default"]
+        if persona.private and (user_id != "web_console" or session_id != "web_console" or is_group):
+            raise ValueError("成年私聊人格仅限管理控制台")
         if self.content_filter and not self.content_filter.check(user_message):
-            return "（消息被拦截）请文明发言喵~"
+            return persona.say("filtered") if persona.key != "default" else "（消息被拦截）请文明发言喵~"
 
         self.current_user_id = user_id
         self.last_chat_at = time.time()
@@ -1060,54 +1099,72 @@ class AgentManager:
         if self.main_ai is None:
             return "AI 未配置，请填写有效的 API Key"
         session_id = self._resolve_session_id(session_id, user_id)
+        if persona.key != "default":
+            session_id += "_persona_" + persona.key
         main_backend = self._get_main_session(session_id)
         sub_backend = self._get_sub_session(session_id)
-        log_messages.append({"role": "user", "content": user_message})
+        if not persona.private:
+            log_messages.append({"role": "user", "content": user_message})
         ws.stats["total_messages"] += 1
         today = datetime.now().strftime("%Y-%m-%d")
         ws.stats["daily_messages"][today] = ws.stats["daily_messages"].get(today, 0) + 1
         store_uid = UserMemoryStore.make_uid(self._memory_platform(platform, session_id), user_id) \
             if self.user_memory is not None and user_id else ""
-        self._extract_memory(user_message, main_backend, store_uid=store_uid)
-        memory_ctx = self._user_memory_context(user_message, user_id, user_name, platform,
-                                               group_id, is_group, session_id)
+        memory_ctx = ""
+        if not persona.private:
+            self._extract_memory(user_message, main_backend, store_uid=store_uid)
+            memory_ctx = self._user_memory_context(user_message, user_id, user_name, platform,
+                                                   group_id, is_group, session_id)
+        memory_ctx += persona.context() + diary_context
+        if mind is not None:
+            memory_ctx += mind.context(user_message)
+        if not persona.private and persona.key != "default":
+            memory_ctx += getattr(self, "_llm_settings", {}).get("stage_hints", "")
         memory_kwargs = {"extra_context": memory_ctx} if memory_ctx else {}
+        if persona.key != "default":
+            memory_kwargs["persona_mode"] = True
+        note = None
         sub_name = self._get_sub_ai_name()
 
         # “叫管家出来”只影响当前会话，不会让其他用户也切到管家
         sub_active = session_id in self._sub_active_sessions
-        if not sub_active and self._is_calling_sub(user_message, sub_name):
+        if not sub_active and persona.chat != () and self._is_calling_sub(user_message, sub_name):
             self._sub_active_sessions.add(session_id)
-            reply = f"（{sub_name}出现）听从您的吩咐，主人。请问有什么需要？"
-            log_messages.append({"role": "bot", "content": reply})
+            reply = persona.say("helper") if persona.key != "default" else f"（{sub_name}出现）听从您的吩咐，主人。请问有什么需要？"
+            if not persona.private:
+                log_messages.append({"role": "bot", "content": reply})
             return reply
 
         if sub_active and self._is_dismissing_sub(user_message, sub_name):
             self._sub_active_sessions.discard(session_id)
-            reply = f"（{sub_name}退下，大小姐回来）喵~我回来了！"
-            log_messages.append({"role": "bot", "content": reply})
+            reply = persona.say("back") if persona.key != "default" else f"（{sub_name}退下，大小姐回来）喵~我回来了！"
+            if not persona.private:
+                log_messages.append({"role": "bot", "content": reply})
             return reply
 
-        self._speaking = True
-        self._set_thinking(True)
+        if not persona.private:
+            self._speaking = True
+            self._set_thinking(True)
+        else:
+            self._private_turns = getattr(self, "_private_turns", 0) + 1
 
         try:
-            if sub_active:
-                sub_result = await sub_backend.chat(user_message, enable_tools=True, tools=TOOLS_META)
-                ws.stats["total_tokens"] += sub_result.get("tokens", 0)
-                reply = sub_result.get("content", "")
-                tool_calls = sub_result.get("tool_calls")
-                if tool_calls:
-                    ws.stats["tool_calls"] += 1
-                    tool_outputs = await self._execute_tool_calls(tool_calls, user_id=user_id)
-                    if tool_outputs:
-                        reply += "\n\n" + "\n".join(tool_outputs)
+            if sub_active and persona.chat:
+                reply = await self._handle_tool_chain(user_message, main_backend, sub_backend, user_id,
+                                                      allowed=persona.chat, style=persona.context())
+            elif sub_active and persona.key == "default":
+                reply = await self._chat_with_tools(user_message, sub_backend, user_id, "", every=True)
+                if reply is None:
+                    sub_result = await sub_backend.chat(user_message)
+                    ws.stats["total_tokens"] += sub_result.get("tokens", 0)
+                    reply = sub_result.get("content", "")
             else:
-                kb_results = kb.search(user_message) if kb else []
+                kb_results = kb.search(user_message) if kb and not persona.private else []
                 enriched = user_message
                 if kb_results:
                     enriched = user_message + "\n\n相关知识：\n" + "\n---\n".join(kb_results)
-                mode = tools.chat_mode()
+                # 自定义人格按各自勾选的权限走管家流程；原设可以直接用工具
+                mode = tools.chat_mode() if persona.key == "default" else "off"
                 reply = None
                 if mode == "always" or (mode == "auto" and tools.wants_tools(user_message)):
                     reply = await self._chat_with_tools(enriched, main_backend, user_id, memory_ctx)
@@ -1123,16 +1180,22 @@ class AgentManager:
                         main_backend.forget_last_turn()
                         reply = await self._chat_with_tools(enriched, main_backend, user_id, memory_ctx) \
                             or "这个要上网查才知道，但现在的模型接口用不了工具。"
-                need_tool = reply is None and any(kw in main_content for kw in ["【调用工具】", sub_name, "帮我查", "帮我算", "帮我搜", "管家"])
-                if need_tool:
-                    ws.stats["tool_calls"] += 1
-                    reply = await self._handle_tool_chain(user_message, main_backend, sub_backend, user_id)
-                elif reply is None:
-                    reply = main_content
+                    elif persona.chat != () and any(kw in main_content for kw in
+                                                    ["【调用工具】", sub_name, "帮我查", "帮我算", "帮我搜", "管家"]):
+                        reply = await self._handle_tool_chain(user_message, main_backend, sub_backend, user_id,
+                                                              allowed=persona.chat, style=persona.context())
+                    else:
+                        reply = main_content
+                        note = main_result.get("note")
 
             if self.content_filter and not self.content_filter.check(reply):
-                reply = "（内容被拦截）大小姐觉得这个话题不太合适喵~"
+                reply = persona.say("filtered") if persona.key != "default" else "（内容被拦截）大小姐觉得这个话题不太合适喵~"
+            elif mind is not None and note:
+                mind.commit(exprmod.strip_tags(reply), note)
 
+            if persona.private:
+                # Never route a private reply into the shared avatar, TTS, or dashboard log.
+                return exprmod.strip_tags(reply)
             self._set_thinking(False)
             raw_reply = reply
             # 执行动画指令并去掉标签（表情标签留给下面按段处理）
@@ -1146,46 +1209,56 @@ class AgentManager:
                 await self._drive_avatar_with_reply(reply, user_message)
 
         finally:
-            self._set_thinking(False)
-            self._speaking = False
+            self.last_chat_at = time.time()
+            if persona.private:
+                self._private_turns -= 1
+            else:
+                self._set_thinking(False)
+                self._speaking = False
 
         log_messages.append({"role": "bot", "content": reply})
         return reply
 
     # ---------- 工具链 ----------
+    @staticmethod
+    def _persona_tools(allowed):
+        if allowed is None:
+            return TOOLS_META
+        return [tool for tool in TOOLS_META if tool["function"]["name"] in allowed]
+
     async def _handle_tool_chain(self, user_message: str, main_backend: AIBackend = None,
                                  sub_backend: AIBackend = None, user_id: str = None,
-                                 max_rounds: int = 3) -> str:
+                                 max_rounds: int = 3, *, allowed=None, style="") -> str:
         main_backend = main_backend or self.main_ai
         sub_backend = sub_backend or self.sub_ai
-        current_task = f"大小姐吩咐：{user_message}\n请执行任务并将结果汇报给大小姐。"
-        for _ in range(max_rounds):
-            sub_result = await sub_backend.chat(current_task, enable_tools=True, tools=TOOLS_META)
-            ws.stats["total_tokens"] += sub_result.get("tokens", 0)
-            tool_calls = sub_result.get("tool_calls")
-            if not tool_calls:
-                content = sub_result.get("content", "")
-                if "完成" in content or "结果" in content:
-                    final = await main_backend.chat(f"管家汇报：\n{content}\n请大小姐用你的语气告诉用户结果。")
-                    ws.stats["total_tokens"] += final.get("tokens", 0)
-                    return final["content"]
-                current_task = f"上一轮管家回复：{content}\n请继续完成任务"
-                continue
-            tool_outputs = await self._execute_tool_calls(tool_calls, user_id=user_id)
-            combined = "\n".join(tool_outputs)
-            if any(tools.is_failure(output) for output in tool_outputs):
-                current_task = f"管家执行有误：{combined}\n请修正参数后重试，大小姐原始吩咐：{user_message}"
-                continue
-            final = await main_backend.chat(f"管家汇报如下：\n{combined}\n请大小姐用你的语气告诉用户结果。")
+        # 管家自己看工具结果、出错就换办法，办完再汇报；技能说明、网页全文不会当成结果交上来
+        report = await self._chat_with_tools(f"用户任务：{user_message}\n请执行任务并汇报结果。", sub_backend, user_id, "",
+                                             every=True, allowed=allowed, max_rounds=max_rounds)
+        if report:
+            final = await main_backend.chat(f"管家汇报如下：\n{report}\n请用你的语气告诉用户结果。",
+                                            extra_context=style, persona_mode=bool(style))
             ws.stats["total_tokens"] += final.get("tokens", 0)
             return final["content"]
-        fallback = await main_backend.chat(f"管家尝试多次仍未完成任务，请大小姐告知用户：任务「{user_message}」暂时无法完成喵~")
+        fallback = await main_backend.chat(f"管家尝试多次仍未完成任务，请告知用户任务「{user_message}」暂时无法完成。",
+                                           extra_context=style, persona_mode=bool(style))
         ws.stats["total_tokens"] += fallback.get("tokens", 0)
         return fallback["content"]
 
     # ---------- 直播相关 ----------
-    async def start_live(self, topic: str = None, with_stream: bool = False) -> str:
-        return await self.live_engine.start(topic, with_stream=with_stream)
+    async def live_line(self, context, prompt):
+        """Keep unscripted hosting independent of private conversations and tools."""
+        options = {"standalone_voice": True} if self.live_engine.persona.key != "default" else {}
+        result = await self.main_ai.chat(prompt, extra_context=context, remember=False, **options)
+        return result["content"]
+
+    async def start_live(self, topic: str = None, with_stream: bool = False, *,
+                         mode: str = "rehearsal", auto_reply: bool = False,
+                         speak: bool = False, host: str = "sister", control: str = "auto",
+                         use_ai: bool = False, media: str = "idle", persona=None) -> str:
+        self.reload()
+        return await self.live_engine.start(topic, with_stream=with_stream, mode=mode, auto_reply=auto_reply,
+                                            speak=speak, host=host, control=control, use_ai=use_ai, media=media,
+                                            persona=persona)
 
     async def end_live(self) -> str:
         return await self.live_engine.stop()
@@ -1336,7 +1409,7 @@ class AgentManager:
         tool_calls = await self.sub_ai.chat(
             f"大小姐说：{description}。请使用合适的工具完成这个任务。",
             enable_tools=True,
-            tools=TOOLS_META
+            tools=[m for m in TOOLS_META if m["function"]["name"] not in tools.CHAT_TOOLS]
         )
         if tool_calls.get('tool_calls'):
             outputs = await self._execute_tool_calls(tool_calls['tool_calls'], user_id="")
@@ -1353,7 +1426,7 @@ class AgentManager:
 
     # ---------- 关闭 ----------
     def close(self):
-        if self._autonomy_loaded:
+        if getattr(self, "_autonomy_loaded", False):
             from . import autonomy
             autonomy.shutdown(self)
         if self.user_memory is not None:

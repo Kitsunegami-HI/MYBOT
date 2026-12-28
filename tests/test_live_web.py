@@ -22,7 +22,8 @@ class LiveWebTests(unittest.TestCase):
         self.assertIn("Python", output)
 
     def test_weather(self):
-        self.check(tools.get_weather("北京"))
+        for city in ("北京市", "苏州"):
+            self.check(tools.get_weather(city))
 
 
 if __name__ == "__main__":

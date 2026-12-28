@@ -12,7 +12,7 @@ _cache = {"stamp": None, "skills": {}}
 
 
 def _parse(file: Path):
-    text = file.read_text(encoding="utf-8")
+    text = file.read_text(encoding="utf-8-sig")
     if not text.startswith("---"):
         raise ValueError("缺少开头的 --- 说明")
     head, body = text[3:].split("\n---", 1)

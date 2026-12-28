@@ -16,7 +16,7 @@ def _switch(section: dict, name: str) -> bool:
     value = section.get(name)
     if isinstance(value, dict):
         value = value.get("enabled")
-    return value is not False
+    return str(value).strip().lower() not in ("false", "off", "no", "0")     # 带引号的 "false" 也算关
 
 
 def tool_enabled(name: str) -> bool:
@@ -52,4 +52,4 @@ def number(name: str, key: str, default: int, low: int, high: int) -> int:
 
 def secret(name: str, key: str, env: str) -> str:
     """密钥优先读 agents.yaml，没有再读环境变量（config/.env 启动时会载入环境变量）。"""
-    return str(option(name, key, "") or os.environ.get(env, "")).strip()
+    return str(option(name, key, "") or os.environ.get(env, "")).strip().strip("\"'")

@@ -3,6 +3,7 @@
 失败时一律返回以「失败：」开头的说明，不向外抛异常；这些函数是同步的，由调用方放进线程执行。
 """
 import ipaddress
+import queue
 import re
 import socket
 import threading
@@ -20,6 +21,7 @@ from urllib3 import HTTPConnectionPool, HTTPSConnectionPool
 from . import tool_settings as settings
 
 SEARCH_TIMEOUT = 8
+SEARCH_DEADLINE = 18        # 所有搜索服务加起来的上限，要小于工作模式每次工具调用的 20 秒
 PAGE_TIMEOUT = 8
 PAGE_DEADLINE = 15
 MAX_PAGE_BYTES = 2 * 1024 * 1024
@@ -56,29 +58,29 @@ def _json(response, provider: str) -> dict:
     return data
 
 
-def _tavily(query: str, count: int) -> list:
+def _tavily(query: str, count: int, seconds: float) -> list:
     key = settings.secret("web_search", "tavily_api_key", "MYBOT_TAVILY_API_KEY")
     data = _json(requests.post(
         "https://api.tavily.com/search", headers={"Authorization": f"Bearer {key}"},
         json={"query": query, "max_results": count, "search_depth": "basic"},
-        timeout=SEARCH_TIMEOUT, proxies=_proxies()), "Tavily")
+        timeout=seconds, proxies=_proxies()), "Tavily")
     return [(r.get("title"), r.get("url"), r.get("content")) for r in data.get("results") or []]
 
 
-def _bocha(query: str, count: int) -> list:
+def _bocha(query: str, count: int, seconds: float) -> list:
     key = settings.secret("web_search", "bocha_api_key", "MYBOT_BOCHA_API_KEY")
     data = _json(requests.post(
         "https://api.bocha.cn/v1/web-search", headers={"Authorization": f"Bearer {key}"},
         json={"query": query, "count": count, "summary": True, "freshness": "noLimit"},
-        timeout=SEARCH_TIMEOUT, proxies=_proxies()), "博查")
+        timeout=seconds, proxies=_proxies()), "博查")
     pages = ((data.get("data") or {}).get("webPages") or {}).get("value") or []
     return [(r.get("name"), r.get("url"), r.get("summary") or r.get("snippet")) for r in pages]
 
 
-def _searxng(query: str, count: int) -> list:
+def _searxng(query: str, count: int, seconds: float) -> list:
     base = str(settings.option("web_search", "searxng_url", "")).rstrip("/")
     data = _json(requests.get(base + "/search", params={"q": query, "format": "json"},
-                              timeout=SEARCH_TIMEOUT), "SearXNG")
+                              timeout=seconds), "SearXNG")
     return [(r.get("title"), r.get("url"), r.get("content")) for r in data.get("results") or []][:count]
 
 
@@ -86,7 +88,7 @@ def _is_link(url) -> bool:
     return str(url or "").startswith(("http://", "https://"))
 
 
-def _ddgs(query: str, count: int) -> list:
+def _ddgs(query: str, count: int, seconds: float) -> list:
     try:
         try:
             from ddgs import DDGS          # duckduckgo_search 已改名为 ddgs，旧包不再更新
@@ -96,21 +98,41 @@ def _ddgs(query: str, count: int) -> list:
         raise SearchError("缺少依赖 ddgs，请运行 pip install -r requirements.txt")
     # ddgs 自己不读系统代理，这里补上（Windows 会读系统设置里的代理）
     proxy = settings.top("proxy") or getproxies().get("https") or None
-    failure = None
-    # 个别来源会返回 /go/... 这种残缺网址，多取一些再过滤；一条能用的都没有就换几个固定来源
-    for backend in ("auto", "duckduckgo,brave,mojeek"):
+
+    def fetch():
+        failure = None
+        # 个别来源会返回 /go/... 这种残缺网址，多取一些再过滤；一条能用的都没有就换几个固定来源
+        for backend in ("auto", "duckduckgo,brave,mojeek"):
+            try:
+                rows = DDGS(proxy=proxy, timeout=5).text(query, region="cn-zh", max_results=count * 3, backend=backend)
+            except Exception as error:
+                if "No results" not in str(error):
+                    failure = SearchError(f"免费搜索引擎连不上（{type(error).__name__}）")
+                continue
+            usable = [(r.get("title"), r.get("href"), r.get("body")) for r in rows if _is_link(r.get("href"))]
+            if usable:
+                return usable
+        if failure:
+            raise failure
+        return []
+
+    # ddgs 会分批等多个引擎，全连不上时总时间远超它的 timeout 参数，所以在这里统一限时
+    box = queue.Queue()
+
+    def work():
         try:
-            rows = DDGS(proxy=proxy, timeout=6).text(query, region="cn-zh", max_results=count * 3, backend=backend)
+            box.put((fetch(), None))
         except Exception as error:
-            if "No results" not in str(error):
-                failure = SearchError(f"免费搜索引擎连不上（{type(error).__name__}）")
-            continue
-        usable = [(r.get("title"), r.get("href"), r.get("body")) for r in rows if _is_link(r.get("href"))]
-        if usable:
-            return usable
-    if failure:
-        raise failure
-    return []
+            box.put((None, error))
+
+    threading.Thread(target=work, daemon=True, name="ddgs-search").start()
+    try:
+        rows, error = box.get(timeout=seconds)
+    except queue.Empty:
+        raise SearchError("免费搜索引擎连不上（超时）")
+    if error:
+        raise error
+    return rows
 
 
 # 名称 -> (显示名, 实现, 是否已配置, 怎么配置)
@@ -179,10 +201,15 @@ def web_search(query: str) -> str:
     if not _take_quota():
         return "失败：今天的搜索次数用完了（tools.web_search.daily_limit）"
     errors = []
+    deadline = time.monotonic() + SEARCH_DEADLINE
     for name in order:
         label, search = PROVIDERS[name][:2]
+        left = deadline - time.monotonic()
+        if left < 2:
+            errors.append("时间不够，没再尝试其他搜索服务")
+            break
         try:
-            rows = search(query, count)
+            rows = search(query, count, min(left, 12 if name == "ddgs" else SEARCH_TIMEOUT))
         except SearchError as error:
             errors.append(str(error))
             continue
@@ -233,23 +260,29 @@ def _is_private(address: str) -> bool:
     return not ip.is_global or ip.is_multicast
 
 
-def _public_address(host: str, port: int) -> str:
+def _public_addresses(host: str, port: int) -> list:
     addresses = [info[4][0] for info in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)]
     if not addresses or any(_is_private(a) for a in addresses):
         raise BlockedAddress("不能访问本机或内网地址")
-    return addresses[0]
+    return sorted(dict.fromkeys(addresses), key=lambda a: ":" in a)      # IPv4 优先，很多网络没有 IPv6
 
 
 def _guarded(pool_class):
-    """连接时只连刚检查过的那个 IP，避免检查之后域名又被解析到内网。"""
+    """连接时只连刚检查过的那几个 IP，避免检查之后域名又被解析到内网。"""
     base = pool_class.ConnectionCls
 
     class Connection(base):
         def _new_conn(self):
             name = self._dns_host
-            self._dns_host = _public_address(name, self.port)
+            addresses = _public_addresses(name, self.port)[:3]
             try:
-                return super()._new_conn()
+                for address in addresses:
+                    self._dns_host = address
+                    try:
+                        return super()._new_conn()
+                    except Exception:
+                        if address == addresses[-1]:
+                            raise
             finally:
                 self._dns_host = name
 
@@ -270,7 +303,7 @@ def _check_url(url: str):
         raise ValueError("只支持普通的 http/https 网址")
     port = parts.port or (443 if parts.scheme == "https" else 80)
     try:
-        _public_address(host, port)
+        _public_addresses(host, port)
     except socket.gaierror:
         # 走代理时本机可能解析不了外网域名，交给代理；明显的内网名字仍然拒绝
         if "." not in host or host.endswith((".local", ".lan", ".internal", ".localhost", ".home")):
@@ -308,10 +341,13 @@ def _download(url: str) -> tuple:
 def _decode(body: bytes, kind: str) -> str:
     found = re.search(r"charset=[\"']?([\w-]+)", kind) or \
         re.search(r"charset=[\"']?([\w-]+)", body[:4096].decode("ascii", "ignore"), re.I)
-    for encoding in ([found.group(1)] if found else []) + ["utf-8", "gb18030"]:
+    declared = found.group(1).lower() if found else ""
+    if declared in ("gb2312", "gbk", "x-gbk"):
+        declared = "gb18030"       # 声明 gb2312 的网页常混有它不包含的字，用超集解码才不会丢字
+    for encoding in ([declared] if declared else []) + ["utf-8", "gb18030"]:
         try:
             # 大网页可能刚好截在一个字中间，末尾允许丢几个字节
-            return body.decode(encoding, "ignore" if found and encoding == found.group(1) else "strict")
+            return body.decode(encoding, "ignore" if encoding == declared else "strict")
         except (LookupError, UnicodeDecodeError):
             continue
     return body.decode("utf-8", "replace")
@@ -365,6 +401,8 @@ def read_webpage(url: str) -> str:
     if not settings.tool_enabled("read_webpage"):
         return "失败：读网页已在配置里关闭（tools.read_webpage.enabled）"
     url = str(url or "").strip()
+    for code, char in (("&#44;", ","), ("&#91;", "["), ("&#93;", "]"), ("&amp;", "&")):
+        url = url.replace(code, char)          # QQ 消息里的网址带转义
     if url and "://" not in url:
         url = "https://" + url
     limit = settings.number("read_webpage", "max_chars", 6000, 500, 20000)
@@ -405,13 +443,28 @@ _WMO = {0: "晴", 1: "大致晴朗", 2: "多云", 3: "阴", 45: "雾", 48: "雾�
         82: "强阵雨", 85: "阵雪", 86: "强阵雪", 95: "雷雨", 96: "雷雨伴冰雹", 99: "强雷雨伴冰雹"}
 
 
+def _find_place(city: str):
+    """它的地名库里多数城市不带「市」字，且同名村镇很多：几种写法都试，取人口最多的。"""
+    city = str(city or "").strip()
+    main = re.match(r"(?:.{2,}?(?:省|自治区))?(.{2,}?)市", city)
+    names = [city] + ([main.group(1)] if main else []) + [re.sub(r"(?<=..)[市县区]$", "", city)]
+    best = None
+    for name in dict.fromkeys(n for n in names if n):
+        found = requests.get("https://geocoding-api.open-meteo.com/v1/search", timeout=4, proxies=_proxies(),
+                             params={"name": name, "count": 10, "language": "zh"}).json().get("results") or []
+        for place in found:
+            if best is None or (place.get("population") or 0) > (best.get("population") or 0):
+                best = place
+        if best and (best.get("population") or 0) >= 100000:
+            break
+    return best
+
+
 def open_meteo(city: str) -> str:
     try:
-        found = requests.get("https://geocoding-api.open-meteo.com/v1/search", timeout=5, proxies=_proxies(),
-                             params={"name": city, "count": 1, "language": "zh"}).json().get("results")
-        if not found:
-            return f"失败：没找到城市 {city}，可以换成市名或英文名"
-        place = found[0]
+        place = _find_place(city)
+        if not place:
+            return f"失败：没找到城市 {city}，可以换成所在的地级市或英文名"
         data = requests.get("https://api.open-meteo.com/v1/forecast", timeout=5, proxies=_proxies(), params={
             "latitude": place["latitude"], "longitude": place["longitude"], "timezone": "auto", "forecast_days": 3,
             "current": "temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m",
@@ -423,6 +476,7 @@ def open_meteo(city: str) -> str:
         where = "，".join(p for p in (place.get("name"), place.get("admin1"), place.get("country")) if p)
         return (f"{where} 当前天气：{_WMO.get(now['weather_code'], '未知')}，气温{now['temperature_2m']}°C，"
                 f"体感{now['apparent_temperature']}°C，湿度{now['relative_humidity_2m']}%，"
-                f"风速{now['wind_speed_10m']}km/h\n" + "\n".join(days) + "\n（数据 Open-Meteo.com）")
+                f"风速{now['wind_speed_10m']}km/h\n" + "\n".join(days) + "\n（数据 Open-Meteo.com）"
+                + ("" if (place.get("population") or 0) >= 100000 else "\n注意：同名地点较多，请核对省份，不对就改查所在地级市"))
     except Exception as error:
         return f"失败：天气服务连不上或返回异常（{type(error).__name__}）"

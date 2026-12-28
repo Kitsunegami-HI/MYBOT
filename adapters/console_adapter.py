@@ -19,6 +19,8 @@ class ConsoleAdapter(Adapter):
                 text = await loop.run_in_executor(None, sys.stdin.readline)
             except EOFError:
                 break
+            if text == "":  # EOF when started without an interactive terminal
+                break
             text = text.strip()
             if not text:
                 continue

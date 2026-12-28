@@ -79,14 +79,21 @@ class AIBackend:
         return self.long_memory.get(key, "")
 
     async def chat(self, user_message: str, enable_tools: bool = False, tools: list = None,
-                   extra_context: str = "") -> dict:
+                   extra_context: str = "", *, remember: bool = True, persona_mode: bool = False,
+                   standalone_voice: bool = False) -> dict:
+        """Use remember=False for isolated, single-turn calls such as public hosting."""
         if not self.client:
             return {"content": "未配置 API Key，请在仪表盘中填入 API Key", "tool_calls": None, "tokens": 0}
 
-        memory_context = build_memory_context(self.long_memory) + (extra_context or "")
+        memory_context = (build_memory_context(self.long_memory) if remember else "") + (extra_context or "")
 
-        messages = [{"role": "system", "content": self.system_prompt + memory_context}]
-        messages.extend(self.conversation_history[-self.max_history:])
+        system = "" if standalone_voice else self.system_prompt
+        if persona_mode:
+            from .persona_mind import VOICE
+            system = VOICE
+        messages = [{"role": "system", "content": system + memory_context}]
+        if remember:
+            messages.extend(self.conversation_history[-self.max_history:])
         messages.append({"role": "user", "content": user_message})
 
         kwargs = {"model": self.model, "messages": messages, "temperature": 0.7}
@@ -103,25 +110,32 @@ class AIBackend:
         # 历史里只存纯文本：带 tool_calls 的 assistant 消息如果没有配套的 tool 消息，
         # 下一次请求会被 OpenAI 兼容接口以 400 拒绝
         assistant_text = choice.message.content or ""
+        note = None
+        if persona_mode:
+            from .persona_mind import split_reply
+            assistant_text, note = split_reply(assistant_text)
         if not assistant_text and choice.message.tool_calls:
             names = ", ".join(tc.function.name for tc in choice.message.tool_calls)
             assistant_text = f"（调用了工具：{names}）"
-        self.conversation_history.append({"role": "user", "content": user_message})
-        self.conversation_history.append({"role": "assistant", "content": assistant_text})
-        self.conversation_history = self.conversation_history[-self.max_history:]
-        self._save_memory()
+        if remember:
+            self.conversation_history.append({"role": "user", "content": user_message})
+            self.conversation_history.append({"role": "assistant", "content": assistant_text})
+            self.conversation_history = self.conversation_history[-self.max_history:]
+            self._save_memory()
 
         return {
-            "content": choice.message.content or "",
+            "content": assistant_text if persona_mode else choice.message.content or "",
+            **({"note": note} if note else {}),
             "tool_calls": choice.message.tool_calls,
             "tokens": response.usage.total_tokens if response.usage else 0
         }
 
     async def chat_with_tools(self, user_message: str, tools: list, execute, extra_context: str = "",
-                              max_rounds: int = 3, max_seconds: float = 25) -> dict:
+                              max_rounds: int = 3, max_seconds: float = 25, parallel: bool = True) -> dict:
         """
         带工具的一轮对话：模型要用工具就执行并把结果交回去，直到给出回答。
         execute(tool_call) 返回工具结果文本。历史里只存用户原话和最终回答，不存网页正文。
+        parallel=False 时按模型给出的顺序逐个执行（移动、挖方块这类有先后的动作）。
         到轮次或时间上限后不再允许调用工具，直接用已有资料作答。
         """
         if not self.client:
@@ -135,6 +149,8 @@ class AIBackend:
         content = ""
         for round_number in range(max_rounds + 1):
             last = round_number == max_rounds or time.monotonic() >= deadline
+            if last:
+                messages.append({"role": "user", "content": "（请直接根据以上资料回答，不要再调用工具。）"})
             response = await self.client.chat.completions.create(
                 model=self.model, messages=messages, temperature=0.7, tools=tools,
                 tool_choice="none" if last else "auto")
@@ -147,7 +163,7 @@ class AIBackend:
             wanted = message.tool_calls
             reply = {"role": "assistant", "content": content, "tool_calls": [
                 {"id": c.id, "type": "function", "function": {
-                    "name": c.function.name, "arguments": c.function.arguments}} for c in wanted]}
+                    "name": c.function.name, "arguments": c.function.arguments or "{}"}} for c in wanted]}
             # DeepSeek 等思考模型要求在工具回合里带回思考内容
             reasoning = getattr(message, "reasoning_content", None)
             if isinstance(reasoning, str):
@@ -163,7 +179,10 @@ class AIBackend:
                 except asyncio.TimeoutError:
                     return "失败：工具超时"
 
-            results = await asyncio.gather(*(run(i, c) for i, c in enumerate(wanted)))
+            if parallel:
+                results = await asyncio.gather(*(run(i, c) for i, c in enumerate(wanted)))
+            else:
+                results = [await run(i, c) for i, c in enumerate(wanted)]
             calls += len(wanted)
             messages.extend({"role": "tool", "tool_call_id": c.id, "content": str(r)}
                             for c, r in zip(wanted, results))
@@ -181,7 +200,7 @@ class AIBackend:
         self._save_memory()
 
     async def chat_stream(self, user_message: str, enable_tools: bool = False, tools: list = None,
-                          extra_context: str = ""):
+                          extra_context: str = "", *, standalone_voice: bool = False):
         """流式对话，逐字返回"""
         if not self.client:
             yield "未配置 API Key"
@@ -189,7 +208,7 @@ class AIBackend:
 
         memory_context = build_memory_context(self.long_memory) + (extra_context or "")
 
-        messages = [{"role": "system", "content": self.system_prompt + memory_context}]
+        messages = [{"role": "system", "content": ("" if standalone_voice else self.system_prompt) + memory_context}]
         messages.extend(self.conversation_history[-self.max_history:])
         messages.append({"role": "user", "content": user_message})
 
