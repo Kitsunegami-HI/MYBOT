@@ -209,7 +209,7 @@ TOOLS_META = [
 ]
 
 
-def _meta(name, description, required=(), **properties):
+def _meta(name, description, required=(), /, **properties):
     return {"type": "function", "function": {"name": name, "description": description, "parameters": {
         "type": "object", "properties": {k: {"type": "string", "description": v} for k, v in properties.items()},
         "required": list(required)}}}
