@@ -5,8 +5,6 @@ import json
 from urllib.parse import quote
 import zipfile
 import shutil
-import tempfile
-import importlib
 import asyncio
 import threading
 import time
@@ -14,7 +12,7 @@ import secrets
 from collections import OrderedDict
 from datetime import datetime
 from pathlib import Path
-from fastapi import FastAPI, Request, File, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, File, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
@@ -22,6 +20,7 @@ from typing import Literal
 from fastapi.staticfiles import StaticFiles
 from core.bot import Bot
 from core.live_presence import MediaSignal
+from core.plugin_manifest import MAX_ZIP_BYTES, PluginError
 from core.personas import PersonaStore, TOOL_LABELS, EXPERIENCES, SPEECH, PRESETS
 from core.persona_mind import Mind, spontaneous_line
 
@@ -48,6 +47,10 @@ bot: Bot = None
 _work_manager = None
 persona_store = PersonaStore()
 reading_jobs = {}
+
+
+class SwitchRequest(BaseModel):
+    enabled: bool
 
 
 def get_work_manager():
@@ -1075,82 +1078,165 @@ async def chat_with_bot(request: Request):
 # ============================================================
 # 插件管理 API
 # ============================================================
-@app.post("/api/plugins/upload")
-async def upload_plugin(file: UploadFile = File(...)):
-    if not file.filename.endswith(".zip"):
-        return JSONResponse(status_code=400, content={"error": "只支持 ZIP 文件"})
+def _plugins():
+    if bot is None:
+        raise HTTPException(503, "机器人还没有启动完成")
+    return bot.plugin_manager
+
+
+async def _plugin_call(action):
+    """插件管理的错误都是写给用户看的，统一转成 4xx。"""
     try:
-        contents = await file.read()
-        with tempfile.NamedTemporaryFile(delete=False, suffix=".zip") as tmp:
-            tmp.write(contents)
-            tmp_path = tmp.name
-        plugin_name = None
-        with zipfile.ZipFile(tmp_path, "r") as zf:
-            for member in zf.namelist():
-                if member.startswith("/") or ".." in member:
-                    raise ValueError("非法文件路径")
-            extract_dir = tempfile.mkdtemp()
-            zf.extractall(extract_dir)
-            root_files = os.listdir(extract_dir)
-            if len(root_files) == 1 and os.path.isdir(os.path.join(extract_dir, root_files[0])):
-                source_path = os.path.join(extract_dir, root_files[0])
-                plugin_dir = root_files[0]
-            else:
-                source_path = extract_dir
-                plugin_dir = os.path.basename(extract_dir)
-            py_files = [f for f in os.listdir(source_path) if f.endswith(".py")]
-            if not py_files:
-                return JSONResponse(status_code=400, content={"error": "ZIP 中没有 Python 文件"})
-            plugin_name = plugin_dir if plugin_dir != os.path.basename(extract_dir) else py_files[0][:-3]
-            plugins_dir = os.path.join(os.path.dirname(__file__), "..", "plugins")
-            dest = os.path.join(plugins_dir, plugin_name)
-            if os.path.exists(dest):
-                return JSONResponse(status_code=400, content={"error": f"插件 '{plugin_name}' 已存在"})
-            if os.path.isdir(source_path):
-                shutil.move(source_path, dest)
-            else:
-                os.makedirs(dest, exist_ok=True)
-                for item in os.listdir(source_path):
-                    shutil.move(os.path.join(source_path, item), os.path.join(dest, item))
-        os.unlink(tmp_path)
-        shutil.rmtree(extract_dir, ignore_errors=True)
-        if bot and plugin_name:
-            try:
-                mod = importlib.import_module(f"plugins.{plugin_name}")
-                from core.plugin_manager import Plugin
-                bot.plugin_manager.plugins[plugin_name] = Plugin(plugin_name, mod, bot.plugin_manager)
-                return {"status": "ok", "plugin": plugin_name, "message": "插件已安装并激活"}
-            except Exception as e:
-                return {"status": "ok", "plugin": plugin_name, "message": f"插件已安装，激活失败: {e}"}
-    except Exception as e:
-        return JSONResponse(status_code=500, content={"error": str(e)})
+        return await action
+    except KeyError:
+        raise HTTPException(404, "没有找到这个插件") from None
+    except PluginError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
+async def _stop_plugin_jobs(name: str):
+    """阅读任务由控制台启动，插件管理器管不到，停用或重载前先结束。"""
+    if name == "jm_reader":
+        for key in list(reading_jobs):
+            await _stop_reading(key)
+
 
 @app.get("/api/plugins")
-def get_plugins():
-    return [{"name": n, "has_commands": bool(p.commands), "has_event_handler": p.has_event_handler,
-             "has_schedule": p.schedule_task is not None, "config_schema": p.config_schema, "config": p.config}
-            for n, p in bot.plugin_manager.plugins.items()]
+async def get_plugins():
+    return _plugins().list_plugins()
 
-@app.get("/api/plugins/{name}/config")
-def get_plugin_config(name: str):
-    p = bot.plugin_manager.get_plugin(name)
-    if not p:
-        return JSONResponse(status_code=404, content={"error": "plugin not found"})
-    return {"name": name, "config": p.config, "schema": p.config_schema}
 
-@app.post("/api/plugins/{name}/config")
-async def save_plugin_config(name: str, request: Request):
-    p = bot.plugin_manager.get_plugin(name)
-    if not p:
-        return JSONResponse(status_code=404, content={"error": "plugin not found"})
-    p.save_config(await request.json())
-    return {"status": "ok"}
+@app.post("/api/plugins/upload")
+async def upload_plugin(file: UploadFile = File(...)):
+    manager = _plugins()
+    data = await file.read(MAX_ZIP_BYTES + 1)
+    name = await _plugin_call(asyncio.to_thread(manager.install, data))
+    return {"status": "ok", "plugin": name, "message": "插件已安装，确认信息和配置后再启用"}
+
 
 @app.post("/api/plugins/scaffold")
 async def scaffold_plugin(request: Request):
-    data = await request.json()
     from core.scaffold import create_plugin
-    return create_plugin(data.get("name", "my_plugin"), data.get("description", ""))
+    manager = _plugins()
+    data = await request.json()
+    name = str(data.get("name") or "").strip()
+    try:
+        path = create_plugin(name, str(data.get("description") or "").strip(), manager.base_path)
+    except PluginError as exc:
+        raise HTTPException(400, str(exc)) from None
+    await _plugin_call(manager.set_enabled(name, False))
+    return {"status": "ok", "plugin": name, "path": path}
+
+
+@app.post("/api/plugins/{name}/enabled")
+async def set_plugin_enabled(name: str, data: SwitchRequest):
+    if not data.enabled:
+        await _stop_plugin_jobs(name)
+    return await _plugin_call(_plugins().set_enabled(name, data.enabled))
+
+
+@app.post("/api/plugins/{name}/reload")
+async def reload_plugin(name: str):
+    manager = _plugins()
+    await _stop_plugin_jobs(name)
+    await _plugin_call(manager.reload_plugin(name))
+    return manager.get_plugin_info(name)
+
+
+@app.get("/api/plugins/{name}/config")
+async def get_plugin_config(name: str):
+    manager = _plugins()
+    manager.scan()
+    info = manager.get_plugin_info(name)
+    if not info:
+        raise HTTPException(404, "没有找到这个插件")
+    return {"name": name, "config": info["config"], "defaults": info["config_defaults"], "schema": info["config_schema"]}
+
+
+@app.post("/api/plugins/{name}/config")
+async def save_plugin_config(name: str, request: Request):
+    info = await _plugin_call(_plugins().update_config(name, await request.json()))
+    return {"status": "ok", "plugin": info}
+
+
+# ============================================================
+# 工具库 / 技能库：开关写在 agents.yaml 的 tools、skills 两节
+# ============================================================
+def _apply_switches(config: dict):
+    from core import tools
+    tools.configure(config)
+
+
+def _read_switches() -> dict:
+    config = (load_config() or {}) if CONFIG_PATH.is_file() else {}
+    _apply_switches(config)
+    return config
+
+
+def _write_switch(config: dict, section: str, name: str, enabled: bool):
+    values = config.get(section)
+    if not isinstance(values, dict):
+        values = config[section] = {}
+    if isinstance(values.get(name), dict):
+        values[name]["enabled"] = enabled
+    else:
+        values[name] = {"enabled": enabled}
+
+
+@app.get("/api/tools")
+async def list_tools():
+    from core import tools
+    _read_switches()
+    return {"mode": tools.chat_mode(), "tools": tools.catalog()}
+
+
+@app.post("/api/tools/{name}/enabled")
+async def set_tool_enabled(name: str, data: SwitchRequest):
+    from core import tools
+    if name not in {t["name"] for t in tools.catalog()}:
+        raise HTTPException(404, "没有找到这个工具")
+    config = _read_switches()
+    _write_switch(config, "tools", name, data.enabled)
+    if data.enabled and name == "web_search":
+        config["tools"].pop("search_enabled", None)     # 旧开关会盖过新开关
+    if data.enabled and name == "use_skill" and isinstance(config.get("skills"), dict):
+        config["skills"]["enabled"] = True
+    save_config(config)
+    _apply_switches(config)
+    return next(t for t in tools.catalog() if t["name"] == name)
+
+
+@app.get("/api/skills")
+async def list_skills():
+    from core import skills
+    _read_switches()
+    return skills.catalog()
+
+
+@app.post("/api/skills/enabled")
+async def set_skills_enabled(data: SwitchRequest):
+    from core import skills
+    config = _read_switches()
+    if not isinstance(config.get("skills"), dict):
+        config["skills"] = {}
+    config["skills"]["enabled"] = data.enabled
+    if data.enabled:
+        _write_switch(config, "tools", "use_skill", True)   # 技能靠这个工具读取
+    save_config(config)
+    _apply_switches(config)
+    return skills.catalog()
+
+
+@app.post("/api/skills/{name}/enabled")
+async def set_skill_enabled(name: str, data: SwitchRequest):
+    from core import skills
+    if name not in skills.all_skills():
+        raise HTTPException(404, "没有找到这个技能")
+    config = _read_switches()
+    _write_switch(config, "skills", name, data.enabled)
+    save_config(config)
+    _apply_switches(config)
+    return skills.catalog()
 
 @app.get("/api/logs/file")
 def get_log_file(lines: int = 200):
@@ -1177,12 +1263,8 @@ def get_performance():
         return {"cpu": 0, "memory": 0, "disk": 0, "process_memory": 0}
 
 @app.get("/api/plugins/export")
-def export_plugins():
-    if not bot:
-        return []
-    return [{"name": n, "commands": list(p.commands.keys()) if p.commands else [],
-             "has_event_handler": p.has_event_handler, "has_schedule": p.schedule_task is not None,
-             "config": p.config} for n, p in bot.plugin_manager.plugins.items()]
+async def export_plugins():
+    return _plugins().list_plugins() if bot else []
 
 @app.post("/api/backup")
 def create_backup():

@@ -20,12 +20,17 @@ async function apiFetch(url,options){
     if(!response.ok){let data={};try{data=await response.json();}catch{}throw new Error(data.error||data.detail||`请求失败 (${response.status})`);}
     return response;
 }
-function toggleTheme(){
-    const soft=document.body.classList.toggle('soft-mode');
+function applyTheme(light){
+    document.body.classList.toggle('soft-mode',light);
+    document.documentElement.style.colorScheme=light?'light':'dark';
     const button=document.querySelector('.theme-toggle');
-    button.setAttribute('aria-pressed',String(soft));button.querySelector('span').textContent=soft?'标准深色':'柔光模式';
-    document.querySelector('.mobile-tools button')?.setAttribute('aria-pressed',String(soft));
-    try{localStorage.setItem('mybot_hud_soft',String(soft));}catch{}
+    button.setAttribute('aria-pressed',String(light));button.querySelector('span').textContent=light?'深色模式':'浅色模式';
+    document.querySelector('.mobile-tools button')?.setAttribute('aria-pressed',String(light));
+}
+function toggleTheme(){
+    const light=!document.body.classList.contains('soft-mode');
+    applyTheme(light);
+    try{localStorage.setItem('mybot_hud_soft',String(light));}catch{}
 }
 function switchTab(tab,button){
     if(!pages[tab])return;
@@ -364,43 +369,16 @@ async function reloadConfig(){
 
 
 // ===== 插件 =====
+let pluginPanel;
 async function loadPluginCards(){
-    var r=await apiFetch('/api/plugins'); var plugins=await r.json(); var html='';
-    plugins.forEach(function(p){
-        html+='<div class="plugin-card"><details><summary>'+p.name+' '+(p.has_event_handler?'▣':'▣')+' '+(p.has_schedule?'○':'')+'</summary><div style="margin-top:12px;">'+renderConfigForm(p)+'</div></details></div>';
+    pluginPanel??=createPluginPanel(document.getElementById('pluginPanel'),{
+        toast:showToast,
+        api:async(url,{json,...options}={})=>{
+            if(json!==undefined)options={method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(json)};
+            return (await apiFetch(url,options)).json();
+        }
     });
-    document.getElementById('pluginCards').innerHTML=html||'<p>暂无插件</p>';
-}
-function renderConfigForm(plugin){
-    if(!plugin.config_schema) return '<p>此插件无配置项</p>';
-    var form='', schema=plugin.config_schema, config=plugin.config||{};
-    for(var key in schema.properties||{}){
-        var prop=schema.properties[key], label=prop.title||key, value=config[key]!==undefined?config[key]:(prop.default||'');
-        if(prop.type==='boolean') form+='<label><input type="checkbox" id="cfg_'+plugin.name+'_'+key+'" '+(value?'checked':'')+'> '+label+'</label>';
-        else form+='<label>'+label+'</label><input id="cfg_'+plugin.name+'_'+key+'" value="'+value+'">';
-    }
-    form+='<button class="btn sm" onclick="savePluginConfig(\''+plugin.name+'\')">保存</button>';
-    return form;
-}
-async function savePluginConfig(name){
-    var r=await apiFetch('/api/plugins/'+name+'/config'); var d=await r.json();
-    var schema=d.schema, config={};
-    for(var key in schema.properties){ var el=document.getElementById('cfg_'+name+'_'+key); config[key]=el.type==='checkbox'?el.checked:el.value; }
-    await apiFetch('/api/plugins/'+name+'/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(config)});
-    showToast('配置已保存');
-}
-async function uploadPlugin(){
-    var file=document.getElementById('pluginZip').files[0]; if(!file){ showToast('请选择 ZIP 文件'); return; }
-    var fd=new FormData(); fd.append('file',file);
-    var resp=await apiFetch('/api/plugins/upload',{method:'POST',body:fd}); var result=await resp.json();
-    var msg=document.getElementById('uploadMsg');
-    if(resp.ok){ msg.innerHTML='<span style="color:var(--green)">已安装</span>'; document.getElementById('pluginZip').value=''; loadPluginCards(); }
-    else msg.innerHTML='<span style="color:var(--red)">'+result.error+'</span>';
-}
-async function createPlugin(){
-    var name=document.getElementById('newPluginName').value.trim(); if(!name){ showToast('请输入插件名'); return; }
-    var r=await apiFetch('/api/plugins/scaffold',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:name,description:''})});
-    var d=await r.json(); showToast(d.status==='ok'?'插件 '+name+'.py 已创建':d.error); loadPluginCards();
+    try{await pluginPanel.refresh();}catch(error){pluginPanel.fail('读取失败：'+error.message);}
 }
 
 // ===== 知识库 =====
@@ -524,7 +502,7 @@ function updateClock(){
     document.getElementById('clockDate').textContent=now.toLocaleDateString('zh-CN',{month:'2-digit',day:'2-digit'});
 }
 async function initializeDashboard(){
-    try{if(localStorage.getItem('mybot_hud_soft')==='true')toggleTheme();}catch{}
+    applyTheme(document.body.classList.contains('soft-mode'));
     updateClock();
     await loadProviders();await loadAgentConfig();
     await Promise.all([loadStatus(),loadPerformance()]);

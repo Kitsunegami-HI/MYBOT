@@ -1,3 +1,11 @@
+__plugin__ = {
+    "name": "AI 对话",
+    "version": "1.0.0",
+    "description": "接收各平台的消息并交给 AI 回复。模型、人设和触发方式在「系统配置」里修改。",
+    "author": "MyBot",
+    "priority": 1000,
+}
+
 from core.event import BaseEvent, GroupMessageEvent
 from core.agent_manager import AgentManager
 

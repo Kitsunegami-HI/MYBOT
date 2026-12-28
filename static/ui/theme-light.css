@@ -1,0 +1,50 @@
+/* HUD 的浅色主题，类名沿用 soft-mode（浏览器里已保存的设置继续有效）。
+   --accent 当文字和线条用，浅底上要够深；--accent-fill 是黄色块，上面配深色字。 */
+body.soft-mode {
+  color-scheme:light;
+  --bg:#f1f2ec; --bg2:#e6e8df; --card:#fbfbf8; --glass:#00000008;
+  --text:#262a24; --text2:#5b6157; --accent:#6f6200; --accent2:#8a7b10; --accent-fill:#eddf4b; --accent-ink:#292d1e;
+  --border:#3036263a; --green:#46701f; --red:#b23a24;
+}
+/* 人物舞台、时钟、工作场景和直播台画在深色画面上，浅色主题里仍按深色显示 */
+body.soft-mode :is(.hero-stage,.clock-panel,.work-studio,#tab-live) {
+  color-scheme:dark; color:var(--text);
+  --bg:#1b1d1d; --bg2:#222524; --card:#252827; --glass:#ffffff07;
+  --text:#efeee7; --text2:#a8ada5; --accent:#eddf4b; --accent2:#c8bb35; --border:#d4d8c426; --green:#bed896; --red:#f28f77;
+}
+body.soft-mode .hero-stage { background:#1f2221; border-radius:4px; }
+body.soft-mode #tab-live { background:var(--bg); padding:18px; border-radius:4px; }
+
+/* 右上角：连接状态用绿 / 红，不再是浅底上的亮黄 */
+body.soft-mode .masthead { background:#fbfbf8; }
+body.soft-mode .masthead::after { background:var(--accent-fill); }
+body.soft-mode .connection::before { box-shadow:none; }
+body.soft-mode .connection.connected { color:var(--green); }
+body.soft-mode :is(.crosshair,.page-meta,.rail-footer p,.rail-footer p span,.system-footer,.footer-cross,.chat-side-caption) { color:var(--text2); }
+body.soft-mode :is(.icon-button:hover,.icon-button[aria-pressed=true]) { background:#eddf4b45; border-color:#a4952c; }
+
+/* 黄色块保持黄底深字 */
+body.soft-mode :is(.brand-mark,.skip-link,.btn:not(.ghost)) { background-color:var(--accent-fill); color:var(--accent-ink); }
+body.soft-mode .btn:not(.ghost) { border-color:#b3a432; }
+body.soft-mode .btn.ghost { background:#ffffff80; }
+
+/* 为深色底画的粗阴影和半透明浅色，在浅底上要换掉 */
+body.soft-mode .nav-btn { background:linear-gradient(145deg,#fff,#e2e5dc); border-color:#a9afa2; box-shadow:3px 4px 0 #b9beb1; }
+body.soft-mode .nav-btn.active { background:linear-gradient(145deg,#f7ec76,#e0d03c); border-color:#ab9c2c; box-shadow:3px 4px 0 #b8a93a; }
+body.soft-mode .quick-grid button { background:linear-gradient(145deg,#fff,#e2e5dc); border-color:#a9afa2; box-shadow:3px 4px 0 #b9beb1; }
+body.soft-mode .session-launch { border-color:#ab9c2c; box-shadow:0 4px 0 #b8a93a; }
+body.soft-mode .clock-panel { box-shadow:4px 4px 0 #b9beb1; }
+body.soft-mode :is(.panel,.card) { background:var(--card); }
+body.soft-mode #tab-live :is(.panel,.card) { background:var(--card); }
+body.soft-mode input:not([type=checkbox]),body.soft-mode :is(textarea,select) { background-color:#fff; border-color:#8f9687; }
+body.soft-mode :is(.hero-stage,.work-studio,#tab-live) :is(input:not([type=checkbox]),textarea,select) { background-color:#111710; border-color:#d4d8c42d; }
+body.soft-mode :is(input,textarea)::placeholder { color:#737a6e; }
+body.soft-mode .chat-msg.user { background:#eddf4b40; border-color:#b8a93a; color:var(--text); }
+body.soft-mode .chat-msg.bot { background:#fff; }
+body.soft-mode .badge { background:#eceee6; color:var(--text2); border-color:var(--border); }
+body.soft-mode .badge.on { color:var(--green); border-color:#46701f70; }
+body.soft-mode .status-item { background:var(--card); }
+body.soft-mode .meter { background:#dcdfd4; }
+body.soft-mode .meter>span { background:#7c8553; }
+body.soft-mode .plugin-card { background:var(--card); }
+body.soft-mode .log-line { background:#fff; border-left-color:#8c9674; }

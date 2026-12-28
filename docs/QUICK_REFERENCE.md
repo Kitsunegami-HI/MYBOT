@@ -200,6 +200,8 @@ ws://127.0.0.1:8000/ws/tts
 
 ## 插件开发速查
 
+正式约定见 [PLUGIN_SPEC.md](PLUGIN_SPEC.md)。
+
 ### 基础模板
 
 ```python
@@ -245,7 +247,6 @@ __commands__ = {
 # 持久化存储
 plugin.storage.set("key", "value")
 value = plugin.storage.get("key", "default")
-plugin.storage.save({"data": "value"})
 all_data = plugin.storage.get_all()
 
 # 用户会话

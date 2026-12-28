@@ -1,37 +1,38 @@
-import os
+"""生成符合 docs/PLUGIN_SPEC.md 的插件模板。"""
+import json
+from pathlib import Path
 
-PLUGIN_TEMPLATE = '''"""
-{name} 插件
-{description}
-"""
-__storage_name__ = "{name}"
-__default_config__ = {{"enable": True}}
-__config_schema__ = {{
-    "type": "object",
-    "properties": {{
-        "enable": {{"type": "boolean", "title": "启用插件", "default": True}}
-    }}
-}}
+from .plugin_manifest import API_VERSION, PluginError, check_id
 
-from core.event import BaseEvent, GroupMessageEvent
+MAIN_TEMPLATE = '''"""插件入口。接口约定见 docs/PLUGIN_SPEC.md"""
 
-async def _reply(event, msg):
-    target = f"group_{{event.group_id}}" if isinstance(event, GroupMessageEvent) else f"private_{{event.user_id}}"
-    await event.adapter.send_message(target, msg)
 
-async def handle_event(event: BaseEvent, plugin=None):
-    if not event.type.value.startswith("message"):
-        return
-    if not plugin.config.get("enable", True):
-        return
+async def hello(event, args, plugin):
+    await plugin.reply(event, plugin.config["greeting"])
 
-__commands__ = {{}}
+
+__commands__ = {"/__ID__": hello}
 '''
 
-def create_plugin(name: str, description: str = ""):
-    path = f"plugins/{name}.py"
-    if os.path.exists(path):
-        return {"error": "插件已存在"}
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(PLUGIN_TEMPLATE.format(name=name, description=description))
-    return {"status": "ok", "path": path}
+
+def create_plugin(name: str, description: str = "", base="plugins") -> str:
+    check_id(name)
+    folder = Path(base) / name
+    if folder.exists() or folder.with_suffix(".py").exists():
+        raise PluginError(f"插件 {name} 已存在")
+    manifest = {
+        "api_version": API_VERSION, "id": name, "name": name, "version": "0.1.0",
+        "description": description or "还没有写说明", "author": "",
+        "commands": {f"/{name}": "发送问候语"},
+        "config_schema": {
+            "type": "object",
+            "properties": {
+                "greeting": {"type": "string", "title": "问候语", "description": f"发送 /{name} 时的回复",
+                             "default": "你好！"}
+            },
+        },
+    }
+    folder.mkdir(parents=True)
+    (folder / "plugin.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    (folder / "main.py").write_text(MAIN_TEMPLATE.replace("__ID__", name), encoding="utf-8")
+    return f"plugins/{name}"

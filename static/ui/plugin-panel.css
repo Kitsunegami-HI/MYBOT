@@ -1,0 +1,75 @@
+/* 插件 / 技能库 / 工具库。颜色取自所在页面，两个控制台和深浅主题共用。 */
+.pp { --pp-text:var(--text,var(--ink)); --pp-dim:var(--text2,var(--ink2)); --pp-line:var(--border,var(--line)); --pp-ok:var(--green,var(--ok)); --pp-bad:var(--red,var(--danger)); --pp-card:var(--card,var(--panel)); --pp-mono:var(--mono,var(--font-mono)); color:var(--pp-text); font-size:14px; line-height:1.6; }
+.pp [hidden] { display:none !important; }
+.pp :is(h3,h4,p,ul,dl,dd) { margin:0; padding:0; letter-spacing:normal; }
+.pp h3 { font-size:16px; font-weight:600; }
+.pp h4 { font-size:13px; font-weight:600; color:var(--pp-dim); margin-bottom:12px; }
+.pp code { font:12px var(--pp-mono); color:var(--pp-dim); overflow-wrap:anywhere; }
+.pp small { font-size:12px; color:var(--pp-dim); }
+.pp-head { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px 24px; border-bottom:1px solid var(--pp-line); margin-bottom:18px; }
+.pp-tabs { display:flex; gap:4px; }
+.pp-tabs button { background:none; border:0; border-bottom:2px solid transparent; margin-bottom:-1px; padding:12px 14px; color:var(--pp-dim); font-size:15px; cursor:pointer; }
+.pp-tabs button:hover { color:var(--pp-text); }
+.pp-tabs button[aria-selected=true] { color:var(--pp-text); font-weight:600; border-color:var(--accent); }
+.pp-tabs span { font:12px var(--pp-mono); color:var(--pp-dim); margin-left:8px; }
+.pp-tools { display:flex; gap:8px; align-items:center; padding-bottom:8px; }
+.pp :is(input:not([type=checkbox]),select,textarea) { margin:0; font-size:14px; min-height:36px; padding:7px 10px; }
+.pp .pp-search { width:200px; }
+.pp-btn { border:1px solid var(--pp-line); background:none; color:var(--pp-text); min-height:36px; padding:6px 14px; font-size:13px; border-radius:2px; white-space:nowrap; cursor:pointer; }
+.pp-btn:hover { border-color:currentColor; }
+.pp-btn.primary { background:var(--accent-fill,var(--accent)); border-color:transparent; color:var(--accent-ink,#292d1e); font-weight:600; }
+.pp-btn:disabled { opacity:.45; cursor:default; }
+.pp-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr)); gap:14px; }
+.pp-card { display:flex; flex-direction:column; gap:12px; min-width:0; padding:18px; background:var(--pp-card); border:1px solid var(--pp-line); border-radius:3px; }
+.pp-card.is-error { border-color:var(--pp-bad); }
+.pp-card.is-disabled :is(h3,.pp-desc) { opacity:.65; }
+.pp-card-head { display:flex; justify-content:space-between; align-items:flex-start; gap:14px; }
+.pp-card-head>div { min-width:0; }
+.pp-desc { flex:1; color:var(--pp-dim); }
+.pp-card-foot { display:flex; flex-wrap:wrap; align-items:center; gap:6px; font-size:12px; color:var(--pp-dim); }
+.pp-space { flex:1; }
+.pp-pill { font-size:12px; line-height:1.4; padding:3px 8px; border:1px solid var(--pp-line); border-radius:2px; color:var(--pp-dim); white-space:nowrap; }
+.pp-pill.running { color:var(--pp-ok); border-color:currentColor; }
+.pp-pill.error { color:var(--pp-bad); border-color:currentColor; }
+.pp .pp-error { color:var(--pp-bad); font-size:13px; overflow-wrap:anywhere; margin-bottom:4px; }
+.pp-empty { color:var(--pp-dim); padding:28px 0; }
+.pp-switch { flex:none; position:relative; width:42px; height:24px; padding:0; border:1px solid var(--pp-dim); border-radius:12px; background:none; cursor:pointer; transition:background-color .15s; }
+.pp-switch i { position:absolute; top:3px; left:3px; width:16px; height:16px; border-radius:50%; background:var(--pp-dim); transition:transform .15s; }
+.pp-switch[aria-checked=true] { background:var(--pp-ok); border-color:var(--pp-ok); }
+.pp-switch[aria-checked=true] i { transform:translateX(18px); background:var(--bg); }
+.pp-switch:disabled { opacity:.45; cursor:not-allowed; }
+.pp-add { display:grid; grid-template-columns:1fr 1fr; gap:28px; padding:20px; margin-bottom:18px; border:1px dashed var(--pp-dim); border-radius:3px; }
+.pp-add>div { display:flex; flex-direction:column; align-items:flex-start; gap:10px; min-width:0; }
+.pp-add p { color:var(--pp-dim); font-size:13px; }
+.pp-page-head { display:flex; flex-wrap:wrap; align-items:center; gap:14px; margin-bottom:20px; }
+.pp-page { display:grid; grid-template-columns:minmax(0,1fr) 260px; gap:36px; }
+.pp-page aside { font-size:13px; border-left:1px solid var(--pp-line); padding-left:24px; min-width:0; overflow-wrap:anywhere; }
+.pp-page aside a { color:inherit; text-decoration:underline; text-underline-offset:3px; }
+.pp-page aside :is(dl,ul) { margin:14px 0 22px; }
+.pp dl { display:grid; grid-template-columns:auto 1fr; gap:6px 14px; }
+.pp dt { color:var(--pp-dim); }
+.pp ul { list-style:none; display:grid; gap:7px; }
+.pp-field { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.1fr); gap:8px 24px; align-items:start; padding:16px 0; border-bottom:1px solid var(--pp-line); }
+.pp-field:first-child { padding-top:0; }
+.pp-field.inline { grid-template-columns:minmax(0,1fr) auto; }
+.pp-field label { color:var(--pp-text); font-size:14px; margin:0; letter-spacing:normal; }
+.pp-field label b { color:var(--pp-bad); }
+.pp-field p { color:var(--pp-dim); font-size:13px; }
+.pp-actions { display:flex; flex-wrap:wrap; align-items:center; gap:10px; padding-top:18px; }
+.pp-bar { display:flex; align-items:center; justify-content:space-between; gap:20px; padding:0 0 18px; }
+.pp-bar p { color:var(--pp-dim); font-size:13px; }
+.pp-group { margin-bottom:28px; }
+.pp-group h4 { margin-bottom:0; }
+.pp-tool { display:flex; justify-content:space-between; align-items:flex-start; gap:24px; padding:16px 0; border-bottom:1px solid var(--pp-line); }
+.pp-tool>div { display:grid; gap:7px; min-width:0; }
+.pp-tool p { color:var(--pp-dim); max-width:75ch; }
+.pp-tool.off h3 { opacity:.6; }
+.pp summary { cursor:pointer; font-size:13px; color:var(--pp-dim); }
+.pp details[open]>summary { margin-bottom:8px; }
+.pp pre { margin:0; white-space:pre-wrap; overflow-wrap:anywhere; font-family:inherit; font-size:13px; line-height:1.8; }
+@media (max-width:900px) {
+  .pp-page,.pp-add,.pp-field { grid-template-columns:minmax(0,1fr); }
+  .pp-page aside { border-left:0; padding-left:0; }
+  .pp-tools { width:100%; }
+  .pp .pp-search { flex:1; width:auto; }
+}

@@ -1,5 +1,6 @@
 """技能：skills/<名字>/SKILL.md，写着「遇到这类任务该怎么一步步用工具」。
 平时只把名字和一句话说明给模型，用到时才读全文。"""
+import re
 from pathlib import Path
 
 import yaml
@@ -43,3 +44,17 @@ def use_skill(name: str) -> str:
     if skill is None:
         return f"失败：没有或未启用这个技能，可用：{'、'.join(enabled_skills()) or '无'}"
     return f"技能说明\n{skill[1]}"
+
+
+def catalog() -> dict:
+    """列出全部技能（包括关掉的）、步骤全文，以及步骤里提到的工具。"""
+    from . import tools
+    known = {t["name"]: t for t in tools.catalog()}
+    return {
+        "enabled": settings.tool_enabled("use_skill"),
+        "skills": [{
+            "name": name, "description": description, "content": body, "enabled": settings.skill_enabled(name),
+            "tools": [{"name": n, "title": known[n]["title"], "enabled": known[n]["enabled"]}
+                      for n in known if re.search(rf"(?<![A-Za-z0-9_]){n}(?![A-Za-z0-9_])", body)],
+        } for name, (description, body) in all_skills().items()],
+    }
