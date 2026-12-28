@@ -1,5 +1,7 @@
 # MyBot 插件开发指南
 
+> 文件、清单、配置项和接口的正式约定见[插件格式规范](PLUGIN_SPEC.md)。本文是教程，示例用的是单文件写法。
+
 ## 一、插件基础
 
 ### 1.1 插件结构
@@ -83,12 +85,6 @@ __commands__ = {
 # 持久化存储（JSON文件）
 plugin.storage.set("key", "value")
 value = plugin.storage.get("key", "default")
-
-# 批量存储
-plugin.storage.save({
-    "user_count": 100,
-    "last_update": "2024-01-01"
-})
 
 # 获取全部
 data = plugin.storage.get_all()
@@ -306,20 +302,16 @@ async def handle_event(event, plugin):
 
 ### 4.3 事件优先级
 
-通过文件名控制加载顺序（字母序）：
-- `plugins/_01_priority.py` - 高优先级
-- `plugins/_02_normal.py` - 普通
-- `plugins/_99_last.py` - 低优先级
+在清单里写 `priority`，数字小的先处理，默认 100，AI 对话插件是 1000。
 
 ### 4.4 插件间通信
 
-通过存储共享数据：
-```python
-# plugin_a.py
-plugin.storage.set("shared_data", {"key": "value"})
+每个插件的存储是分开的。需要另一个插件的数据时，先取到它的实例：
 
-# plugin_b.py
-data = plugin.storage.get("shared_data", {})
+```python
+other = plugin.manager.get_plugin("other_plugin")   # 没安装或已停用时是 None
+if other:
+    data = other.storage.get("shared_data", {})
 ```
 
 ## 五、调试技巧
@@ -342,23 +334,17 @@ if __name__ == "__main__":
 ```
 
 ### 5.3 查看存储
-访问 Web 控制台 → 插件 → 查看配置和存储
+存储文件在 `plugins/storage/` 下；配置在 Web 控制台 → 插件 → 配置 里查看和修改
 
 ## 六、发布插件
 
 ### 6.1 打包插件
-```
-my_plugin/
-├── my_plugin.py
-├── README.md
-├── LICENSE
-└── requirements.txt (依赖)
-```
 
-### 6.2 上传到插件市场
-1. 压缩为 ZIP
-2. 上传到 Web 控制台
-3. 填写插件信息
+按[插件格式规范](PLUGIN_SPEC.md)写成带 `plugin.json` 的文件夹，再压缩成 ZIP。
+
+### 6.2 安装
+1. 在 Web 控制台 → 插件 → 安装 / 新建 里选择 ZIP
+2. 装好后默认停用，看过说明、填好配置再打开开关
 
 ### 6.3 共享
 直接分享 `.py` 文件，用户放入 `plugins/` 目录即可
@@ -376,13 +362,13 @@ my_plugin/
 ## 八、常见问题
 
 ### Q: 插件加载失败？
-A: 检查 Python 语法错误，查看 `bot.log` 错误日志
+A: 检查 Python 语法错误，插件面板会显示具体原因
 
 ### Q: 配置不生效？
 A: 检查 `__default_config__` 和 `__config_schema__` 定义
 
 ### Q: 存储数据丢失？
-A: 确保调用了 `plugin.storage.save()`，检查文件权限
+A: 用 `plugin.storage.set()` 写入会立即保存；直接修改取出来的列表或字典后，要再 `set` 一次
 
 ### Q: 如何更新插件？
-A: 修改代码后，在 Web 控制台点击"重载插件"
+A: 修改代码后，在 Web 控制台 → 插件 → 配置 里点「重载」

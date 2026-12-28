@@ -1,4 +1,11 @@
 """Opt-in private reading. No chat commands, background timer or live hooks."""
+__plugin__ = {
+    "name": "私聊阅读",
+    "version": "1.0.0",
+    "description": "供获得授权的成年私聊人格使用的可选阅读功能，在「人格与记忆」里发起，没有聊天命令。",
+    "author": "MyBot",
+}
+
 import asyncio
 import base64
 import io

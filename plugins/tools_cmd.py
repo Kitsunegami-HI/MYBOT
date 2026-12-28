@@ -1,4 +1,12 @@
 """/tools：查看每个工具和技能是否可用、缺什么配置"""
+__plugin__ = {
+    "name": "工具状态",
+    "version": "1.0.0",
+    "description": "在聊天里查看每个工具和技能是否可用，只有管理员能用。",
+    "author": "MyBot",
+    "commands": {"/tools": "查看工具和技能的状态"},
+}
+
 from core.event import BaseEvent, GroupMessageEvent
 
 

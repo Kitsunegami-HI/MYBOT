@@ -229,7 +229,7 @@
       $('#stBars').innerHTML = last7().map((x) => `<div class="col off${x.today ? ' today' : ''}"><b></b><i style="height:0"></i><span>${x.k.slice(5)}</span></div>`).join('');
     },
     config() { cfgData = null; $('#cfgTree').innerHTML = offNote('/api/config'); },
-    plugins() { $('#plList').innerHTML = offNote('/api/plugins'); },
+    plugins() { pluginPanel.fail('后端未连接，暂时读不到插件信息'); },
     knowledge() { $('#kbList').innerHTML = offNote('/api/knowledge'); },
     live() {
       $('#lvTiles').innerHTML = tile('状态', 'OFFLINE', true) + tile('观众', DASH) + tile('点赞', DASH);
@@ -241,6 +241,8 @@
     },
     logs() { $('#lgList').innerHTML = '<div class="empty">暂无日志 · 后端未连接</div>'; },
   };
+
+  const pluginPanel = createPluginPanel($('#pluginPanel'), { api, toast });
 
   const loaders = {
     async overview() {
@@ -268,22 +270,7 @@
       $('#stBars').innerHTML = days.map((x) => `<div class="col${x.today ? ' today' : ''}"><b>${x.n || ''}</b><i style="height:${x.n / max * 85}%"></i><span>${x.k.slice(5)}</span></div>`).join('');
     },
     config: loadConfig,
-    async plugins() {
-      const list = await api('/api/plugins');
-      $('#plList').innerHTML = list.map((p) => {
-        const props = (p.config_schema && p.config_schema.properties) || {};
-        const cfg = p.config || {};
-        const fields = Object.keys(props).map((k) => {
-          const pr = props[k], v = cfg[k] !== undefined ? cfg[k] : (pr.default !== undefined ? pr.default : '');
-          const id = `pl_${p.name}_${k}`;
-          if (pr.type === 'boolean') return `<label class="check"><input type="checkbox" data-k="${esc(k)}" data-t="boolean" ${v ? 'checked' : ''}> ${esc(pr.title || k)}</label>`;
-          return `<label>${esc(pr.title || k)}<input type="${pr.type === 'number' || pr.type === 'integer' ? 'number' : 'text'}" data-k="${esc(k)}" data-t="${esc(pr.type || 'string')}" value="${esc(v)}" id="${esc(id)}"></label>`;
-        }).join('');
-        return `<details class="item" data-name="${esc(p.name)}"><summary><span>${esc(p.name)}</span><span class="sp"></span>
-          <em>${p.has_event_handler ? 'EVENT' : ''} ${p.has_commands ? 'CMD' : ''} ${p.has_schedule ? 'SCHED' : ''}</em></summary>
-          <div class="item-body">${fields ? `<div class="form-grid">${fields}</div><button class="btn primary" data-act="save-plugin">保存</button>` : '<span class="note">此插件没有配置项</span>'}</div></details>`;
-      }).join('') || '<p class="note">暂无插件</p>';
-    },
+    plugins: () => pluginPanel.refresh(),
     async knowledge() {
       const docs = await api('/api/knowledge');
       $('#kbList').innerHTML = docs.map((d) => `<details class="item"><summary><span>${esc(d.title)}</span><span class="sp"></span><em>${(d.tags || []).map((t) => '#' + esc(t)).join(' ')}</em></summary>
@@ -404,15 +391,7 @@
   document.addEventListener('click', async (e) => {
     const b = e.target.closest('[data-act]'); if (!b) return;
     try {
-      if (b.dataset.act === 'save-plugin') {
-        const box = b.closest('.item'), name = box.dataset.name, cfg = {};
-        $$('[data-k]', box).forEach((i) => {
-          const t = i.dataset.t;
-          cfg[i.dataset.k] = t === 'boolean' ? i.checked : (t === 'number' || t === 'integer') ? Number(i.value) : i.value;
-        });
-        await api('/api/plugins/' + encodeURIComponent(name) + '/config', { json: cfg });
-        toast('插件配置已保存');
-      } else if (b.dataset.act === 'del-kb') {
+      if (b.dataset.act === 'del-kb') {
         if (!confirm('确定删除这条知识？')) return;
         await api('/api/knowledge/' + encodeURIComponent(b.dataset.f), { method: 'DELETE' });
         loaders.knowledge();
@@ -429,12 +408,6 @@
     const d = await api(path, { method: 'POST', body: fd });
     fileInput.value = ''; return d;
   }
-  $('#plUpload').addEventListener('click', () => upload('/api/plugins/upload', $('#plZip')).then(() => { toast('插件已安装'); loaders.plugins(); }).catch(fail));
-  $('#plCreate').addEventListener('click', async () => {
-    const name = $('#plNew').value.trim(); if (!name) return toast('请输入插件名', true);
-    try { const d = await api('/api/plugins/scaffold', { json: { name, description: '' } });
-      if (d.error) throw new Error(d.error); toast('已创建 ' + name + '.py'); $('#plNew').value = ''; loaders.plugins(); } catch (e) { fail(e); }
-  });
   $('#kbAdd').addEventListener('click', async () => {
     const title = $('#kbTitle').value.trim(), content = $('#kbContent').value.trim(), tags = $('#kbTags').value.trim();
     if (!title || !content) return toast('标题和内容不能为空', true);

@@ -1,6 +1,14 @@
 """
 管理员插件：/ban, /unban, /admin
 """
+__plugin__ = {
+    "name": "管理员命令",
+    "version": "1.0.0",
+    "description": "封禁、解封用户和查看管理员名单，只有管理员能用。",
+    "author": "MyBot",
+    "commands": {"/ban": "封禁用户：/ban QQ号", "/unban": "解封用户：/unban QQ号", "/admin": "查看管理员和黑名单"},
+}
+
 from core.event import BaseEvent, GroupMessageEvent
 from core.bot import Bot
 

@@ -545,3 +545,36 @@ def status_report() -> str:
         lines.append(f"{'✅' if name in enabled else '⛔ 已关闭'} {name}{'：' + note if note else ''}")
     lines.append("技能：" + ("、".join(skills.enabled_skills()) or "无"))
     return "\n".join(lines)
+
+
+# 控制台「工具库」的分组和中文名。没列到的工具归到「其他」，直接显示工具名
+CATALOG = {
+    "联网与查询": {"web_search": "联网搜索", "read_webpage": "读网页", "get_weather": "查天气",
+              "get_current_time": "看时间", "calculate": "计算器"},
+    "电脑与文件": {"system_status": "电脑状态", "list_files": "列出文件", "read_file": "读文件", "save_note": "记笔记"},
+    "互动": {"update_affection": "好感度", "play_animation": "播放动作", "use_skill": "使用技能"},
+    "Minecraft": {"minecraft_command": "执行指令", "mc_move_to": "移动", "mc_break_block": "挖方块",
+                  "mc_place_block": "放方块", "mc_equip_item": "装备物品", "mc_chat_to": "私聊玩家",
+                  "mc_get_position": "查看坐标"},
+}
+
+
+def catalog() -> list:
+    """列出全部工具（包括关掉的）及其说明、参数和开关。"""
+    labels = {name: (group, title) for group, items in CATALOG.items() for name, title in items.items()}
+    order = {name: i for i, name in enumerate(labels)}
+    result = []
+    for meta in _ALL_META:
+        info = meta["function"]
+        name, schema = info["name"], info["parameters"]
+        group, title = labels.get(name, ("其他", name))
+        result.append({
+            "name": name, "title": title, "group": group, "description": info["description"],
+            "enabled": tool_settings.tool_enabled(name), "admin_only": name in ADMIN_TOOLS,
+            "in_chat": name in CHAT_TOOLS,
+            "note": web_tools.search_status() if name == "web_search" else "",
+            "parameters": [{"name": key, "type": prop.get("type", ""), "description": prop.get("description", ""),
+                            "enum": prop.get("enum", []), "required": key in schema.get("required", [])}
+                           for key, prop in schema.get("properties", {}).items()],
+        })
+    return sorted(result, key=lambda t: order.get(t["name"], len(order)))

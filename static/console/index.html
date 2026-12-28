@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>MyBot · Console</title>
 <link rel="stylesheet" href="/static/console/console.css">
+<link rel="stylesheet" href="/static/ui/plugin-panel.css">
 </head>
 <body data-mode="companion">
 
@@ -136,16 +137,7 @@
 
       <!-- 插件 -->
       <div class="panel" data-panel="plugins">
-        <div class="grid2">
-          <div class="box"><h3>上传插件（ZIP）</h3>
-            <div class="row"><input type="file" id="plZip" accept=".zip"><button class="btn primary" id="plUpload">上传</button></div>
-            <p class="note warn-note">插件会以本机权限执行代码，只安装可信来源的插件。</p>
-          </div>
-          <div class="box"><h3>新建插件骨架</h3>
-            <div class="row"><input type="text" id="plNew" placeholder="插件名，如 my_plugin"><button class="btn" id="plCreate">创建</button></div>
-          </div>
-        </div>
-        <div id="plList"></div>
+        <div id="pluginPanel"></div>
       </div>
 
       <!-- 知识库 -->
@@ -225,6 +217,7 @@
 
 <script src="/static/console/avatar.config.js"></script>
 <script src="/static/console/avatar.js"></script>
+<script src="/static/ui/plugin-panel.js"></script>
 <script src="/static/console/console.js"></script>
 </body>
 </html>

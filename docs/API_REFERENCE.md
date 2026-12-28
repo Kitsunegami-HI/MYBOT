@@ -142,97 +142,17 @@
 
 ### 插件管理
 
-#### 获取插件列表
+插件列表、启停、重载、配置、安装和模板接口见[插件格式规范第 7 节](PLUGIN_SPEC.md#7-控制台接口)。
 
-**GET** `/api/plugins`
+### 工具库与技能库
 
-**响应**:
-```json
-[
-  {
-    "name": "agent_plugin",
-    "has_commands": false,
-    "has_event_handler": true,
-    "has_schedule": false,
-    "config_schema": {...},
-    "config": {...}
-  }
-]
-```
-
-#### 获取插件配置
-
-**GET** `/api/plugins/{name}/config`
-
-**响应**:
-```json
-{
-  "name": "my_plugin",
-  "config": {
-    "enable": true,
-    "setting1": "value1"
-  },
-  "schema": {
-    "type": "object",
-    "properties": {...}
-  }
-}
-```
-
-#### 更新插件配置
-
-**POST** `/api/plugins/{name}/config`
-
-**请求体**:
-```json
-{
-  "enable": true,
-  "setting1": "value1"
-}
-```
-
-**响应**:
-```json
-{
-  "status": "ok"
-}
-```
-
-#### 创建插件模板
-
-**POST** `/api/plugins/scaffold`
-
-**请求体**:
-```json
-{
-  "name": "my_plugin",
-  "description": "我的插件"
-}
-```
-
-**响应**:
-```json
-{
-  "status": "ok",
-  "path": "plugins/my_plugin.py"
-}
-```
-
-#### 上传插件
-
-**POST** `/api/plugins/upload` (multipart/form-data)
-
-**参数**:
-- `file`: ZIP 文件
-
-**响应**:
-```json
-{
-  "status": "ok",
-  "plugin": "my_plugin",
-  "message": "插件已安装并激活"
-}
-```
+| 接口 | 作用 |
+|---|---|
+| `GET /api/tools` | 所有工具的说明、参数和开关 |
+| `POST /api/tools/{name}/enabled` | 开关一个工具，请求体 `{"enabled": false}` |
+| `GET /api/skills` | 所有技能的说明、步骤和开关 |
+| `POST /api/skills/enabled` | 技能总开关 |
+| `POST /api/skills/{name}/enabled` | 开关一个技能 |
 
 ---
 
