@@ -17,7 +17,6 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 from typing import Literal
-from fastapi.staticfiles import StaticFiles
 from core.bot import Bot
 from core.live_presence import MediaSignal
 from core.plugin_manifest import MAX_ZIP_BYTES, PluginError
@@ -40,7 +39,7 @@ app = FastAPI(title="MyBot 控制面板")
 from core.auth import AuthMiddleware, LOGIN_PAGE, get_admin_token, session_cookie_header, verify_login_token
 get_admin_token()
 app.add_middleware(AuthMiddleware)
-from core.work_scene import BUILD_ROOT, UnityWebStaticFiles, unity_build_status
+from core.work_scene import BUILD_ROOT, FreshStaticFiles, UnityWebStaticFiles, unity_build_status
 CONFIG_PATH = Path("config/agents.yaml")
 log_messages = []
 bot: Bot = None
@@ -169,7 +168,7 @@ async def stop_work_tasks():
 os.makedirs("static", exist_ok=True)
 BUILD_ROOT.mkdir(parents=True, exist_ok=True)
 app.mount("/static/unity-work", UnityWebStaticFiles(directory=str(BUILD_ROOT)), name="unity-work")
-app.mount("/static", StaticFiles(directory="static"), name="static")
+app.mount("/static", FreshStaticFiles(directory="static"), name="static")
 
 stats = {
     "total_messages": 0,

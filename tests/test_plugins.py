@@ -180,6 +180,17 @@ class ApiTests(PluginCase):
 
 
 class FrontendTests(unittest.TestCase):
+    def test_updated_scripts_are_not_served_from_a_stale_cache(self):
+        from fastapi.testclient import TestClient
+        with patch.dict(os.environ, {"MYBOT_ADMIN_TOKEN": "offline-test-only"}):
+            from core import web_server as w
+        client = TestClient(w.app)
+        for path in ("/static/ui/personas.js", "/static/console/console.js"):
+            first = client.get(path)
+            self.assertEqual((first.status_code, first.headers["cache-control"]), (200, "no-cache"))
+            again = client.get(path, headers={"If-None-Match": first.headers["etag"]})
+            self.assertEqual((again.status_code, again.headers["cache-control"]), (304, "no-cache"))
+
     @unittest.skipUnless(shutil.which("node"), "需要 Node.js")
     def test_scripts_parse(self):
         root = Path(__file__).resolve().parent.parent
