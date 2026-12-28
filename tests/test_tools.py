@@ -223,7 +223,7 @@ def message(content="", calls=None):
         message=SimpleNamespace(content=content, tool_calls=calls))])
 
 
-def tool_call(name, **args):
+def tool_call(name, /, **args):
     return SimpleNamespace(id="c1", function=SimpleNamespace(name=name, arguments=json.dumps(args)))
 
 
