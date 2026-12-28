@@ -91,6 +91,16 @@ class SearchTests(ToolCase):
         self.assertIn("API Key 无效", result)
         self.assertNotIn("secret-value", result)
 
+    def test_free_search_skips_broken_links_and_switches_source(self):
+        broken = [{"title": "坏", "href": "/go/v1/abc", "body": ""}]
+        good = broken + [{"title": "好", "href": "https://d.example", "body": "正文"}]
+        client = Mock()
+        client.text.side_effect = [broken, good]
+        with patch.dict("sys.modules", {"ddgs": SimpleNamespace(DDGS=Mock(return_value=client))}):
+            result = tools.web_search("一")
+        self.assertIn("https://d.example", result)
+        self.assertNotIn("/go/v1", result)
+
     def test_missing_dependency_fallback_and_limit(self):
         with patch.dict("sys.modules", {"ddgs": None, "duckduckgo_search": None}):
             self.assertIn("pip install", tools.web_search("一"))

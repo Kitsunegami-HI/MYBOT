@@ -8,6 +8,7 @@ import socket
 import threading
 import time
 from datetime import date
+from html import unescape
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlsplit
 from urllib.request import getproxies
@@ -81,6 +82,10 @@ def _searxng(query: str, count: int) -> list:
     return [(r.get("title"), r.get("url"), r.get("content")) for r in data.get("results") or []][:count]
 
 
+def _is_link(url) -> bool:
+    return str(url or "").startswith(("http://", "https://"))
+
+
 def _ddgs(query: str, count: int) -> list:
     try:
         try:
@@ -91,13 +96,21 @@ def _ddgs(query: str, count: int) -> list:
         raise SearchError("缺少依赖 ddgs，请运行 pip install -r requirements.txt")
     # ddgs 自己不读系统代理，这里补上（Windows 会读系统设置里的代理）
     proxy = settings.top("proxy") or getproxies().get("https") or None
-    try:
-        rows = list(DDGS(proxy=proxy, timeout=SEARCH_TIMEOUT).text(query, region="cn-zh", max_results=count))
-    except Exception as error:
-        if "No results" in str(error):
-            return []
-        raise SearchError(f"免费搜索引擎连不上（{type(error).__name__}）")
-    return [(r.get("title"), r.get("href"), r.get("body")) for r in rows]
+    failure = None
+    # 个别来源会返回 /go/... 这种残缺网址，多取一些再过滤；一条能用的都没有就换几个固定来源
+    for backend in ("auto", "duckduckgo,brave,mojeek"):
+        try:
+            rows = DDGS(proxy=proxy, timeout=6).text(query, region="cn-zh", max_results=count * 3, backend=backend)
+        except Exception as error:
+            if "No results" not in str(error):
+                failure = SearchError(f"免费搜索引擎连不上（{type(error).__name__}）")
+            continue
+        usable = [(r.get("title"), r.get("href"), r.get("body")) for r in rows if _is_link(r.get("href"))]
+        if usable:
+            return usable
+    if failure:
+        raise failure
+    return []
 
 
 # 名称 -> (显示名, 实现, 是否已配置, 怎么配置)
@@ -179,7 +192,7 @@ def web_search(query: str) -> str:
         except Exception as error:
             errors.append(f"{label} 返回内容无法解析（{type(error).__name__}）")
             continue
-        rows = [r for r in rows if r[1]]
+        rows = [r for r in rows if _is_link(r[1])]
         if not rows:
             continue
         lines = [f"{i}. {title or '无标题'}\n   {' '.join(str(body or '').split())[:400]}\n   {url}"
@@ -361,7 +374,7 @@ def read_webpage(url: str) -> str:
         text = _decode(body, kind)
         if "html" in kind or "<html" in text[:1000].lower():
             found = re.search(r"<title[^>]*>(.*?)</title>", text, re.I | re.S)
-            title = " ".join(found.group(1).split())[:120] if found else ""
+            title = unescape(" ".join(found.group(1).split()))[:120] if found else ""
             text = extract_text(text)
     except (BlockedAddress, ValueError) as error:
         # 内网地址、格式不对的网址不会再转给第三方
