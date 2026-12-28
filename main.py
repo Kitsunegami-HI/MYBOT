@@ -18,7 +18,8 @@ def _load_dotenv():
     if not os.path.exists(env_path):
         return
     try:
-        with open(env_path, "r", encoding="utf-8") as f:
+        # utf-8-sig：记事本保存的文件开头可能带 BOM，否则第一行的 key 会读不到
+        with open(env_path, "r", encoding="utf-8-sig") as f:
             for line in f:
                 line = line.strip()
                 if not line or line.startswith("#") or "=" not in line:

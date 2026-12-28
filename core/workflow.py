@@ -106,12 +106,13 @@ def schema(name, description, properties=None, required=None):
 def task_tools(workspace):
     from . import tools
     meta = [m for m in tools.TOOLS_META if m["function"]["name"] in
-            {"calculate", "get_current_time", "web_search", "get_weather"}]
+            {"calculate", "get_current_time", "web_search", "read_webpage", "get_weather"}]
     funcs = {m["function"]["name"]: tools.TOOL_MAP[m["function"]["name"]] for m in meta}
     def weather(city):
         result = tools.get_weather(city)
         return result.replace(tools.WEATHER_API_KEY, "********") if tools.WEATHER_API_KEY else result
-    funcs["get_weather"] = weather
+    if "get_weather" in funcs:
+        funcs["get_weather"] = weather
     path_prop = {"path": {"type": "string", "description": "当前任务工作区内的相对文件路径"}}
     meta += [schema("workspace_list", "列出当前任务创建的文件"),
              schema("workspace_read", "读取当前任务的 UTF-8 文件", path_prop, ["path"]),
@@ -284,8 +285,9 @@ class WorkManager:
                     operation = function(**args) if inspect.iscoroutinefunction(function) else asyncio.to_thread(function, **args)
                     result = await asyncio.wait_for(operation, self.tool_timeout)
                     if not isinstance(result, dict):
+                        from .tools import is_failure
                         text = str(result)
-                        result = {"ok": not any(word in text for word in ("出错", "失败", "模拟数据", "无法获取")), "output": text[:6000]}
+                        result = {"ok": not is_failure(text), "output": text[:6000]}
                 except Exception as error:
                     result = {"ok": False, "error": f"{name} 调用失败（{type(error).__name__}），请检查参数或服务配置"}
                 last_results[name] = result

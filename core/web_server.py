@@ -1065,7 +1065,7 @@ async def chat_with_bot(request: Request):
         reply = await asyncio.wait_for(
             agent.process_message(msg, user_id="web_console", session_id="web_console", persona=profile,
                                   diary_context=persona_store.context(profile, msg) + await _studio_recall(profile, msg),
-                                  mind=Mind(persona_store, profile) if profile.key not in PRESETS else None), timeout=30)
+                                  mind=Mind(persona_store, profile) if profile.key not in PRESETS else None), timeout=75)  # 联网查资料要几轮
         return {"reply": reply}
     except asyncio.TimeoutError:
         return {"reply": "AI 思考太久了，请稍后再试~"}

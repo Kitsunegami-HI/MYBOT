@@ -193,8 +193,13 @@ live_stream:
 # 工具配置
 # ==========================================
 tools:
-  weather_api_key: ""    # 和风天气 API Key
-  search_enabled: true
+  weather_api_key: ""    # 和风天气 API Key，不填则用免 key 的 Open-Meteo
+  web_search:
+    enabled: true
+    provider: auto       # auto | bocha | tavily | searxng | ddgs
+  read_webpage:
+    enabled: true
+# 其余工具、技能开关和联网 key 的配置见 TOOLS_AND_SKILLS.md
 ```
 
 ## 三、配置说明

@@ -25,6 +25,7 @@ class OneBotAdapter(Adapter):
         super().__init__(platform_name="onebot")
         self.ws_url = ws_url
         self.ws = None
+        self._tails: dict = {}      # 每个会话最后一条消息的处理任务
 
     async def start(self):
         print(f"[OneBot] 连接 {self.ws_url} ...")
@@ -40,7 +41,7 @@ class OneBotAdapter(Adapter):
                             data = json.loads(raw_msg)
                             event = self._build_event(data)
                             if event:
-                                await self._emit_event(event)
+                                self._dispatch(event)
                         except asyncio.CancelledError:
                             raise
                         except websockets.ConnectionClosed:
@@ -62,6 +63,28 @@ class OneBotAdapter(Adapter):
             except Exception as e:
                 print(f"[OneBot] 连接错误: {e}，30秒后重试...")
                 await asyncio.sleep(30)
+
+    def _dispatch(self, event: BaseEvent):
+        """同一个人的消息按顺序处理，不同人互不等待：有人在等联网搜索时，其他人照常得到回复。"""
+        key = (getattr(event, "group_id", None), event.user_id)
+        previous = self._tails.get(key)
+
+        async def handle():
+            if previous is not None:
+                await asyncio.wait([previous])
+            try:
+                await self._emit_event(event)
+            except Exception as e:
+                logger.error("[OneBot] 处理消息出错，已跳过该消息: %s\n%s", e, traceback.format_exc())
+                print(f"[OneBot] 处理消息出错，已跳过该消息: {e}")
+
+        def finished(task):
+            if self._tails.get(key) is task:
+                del self._tails[key]
+
+        task = asyncio.create_task(handle())
+        self._tails[key] = task
+        task.add_done_callback(finished)
 
     def _build_event(self, data: dict) -> Optional[BaseEvent]:
         if data.get("post_type") != "message":

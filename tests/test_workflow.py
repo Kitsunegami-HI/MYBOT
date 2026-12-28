@@ -131,8 +131,9 @@ class HarnessTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(executed, [42])
         self.assertEqual(task["status"], "completed")
 
-    async def test_simulated_weather_cannot_be_claimed_as_verified(self):
-        with patch("core.tools.WEATHER_API_KEY", None):
+    async def test_unavailable_weather_cannot_be_claimed_as_verified(self):
+        with patch("core.tools.WEATHER_API_KEY", None), \
+                patch("core.web_tools.requests.get", side_effect=OSError("offline")):
             task = await self.run_task(Backend([PLAN, answer(calls=[call("get_weather", {"city": "测试城市"})]),
                                                answer("天气报告"), REVIEW]))
         self.assertEqual(task["status"], "needs_attention")
