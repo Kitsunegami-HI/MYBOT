@@ -11,6 +11,7 @@ from datetime import datetime
 from typing import Optional
 
 from . import skills, tool_settings, web_tools
+from .personas import TOOL_LABELS
 from .env_tools import list_files, read_file, save_note, system_status
 from .skills import use_skill
 from .web_tools import read_webpage, web_search
@@ -472,6 +473,25 @@ NEED_TOOL_MARK = "【需要查资料】"
 CHAT_HINT = f"\n\n如果必须上网、查实时信息或查看电脑才能回答，就只回复{NEED_TOOL_MARK}，程序会帮你去查；其他情况正常聊天。"
 
 
+def persona_hint(allowed, available, mode: str) -> str:
+    """告诉自建人格手里有哪些工具、这一轮怎么用。available 是当前真正能调用的工具名。"""
+    usable = [n for n in allowed if n in available]
+    closed = [n for n in allowed if n not in available]
+    name = lambda names: "、".join(TOOL_LABELS[n] for n in names)
+    text = ""
+    if usable:
+        # 历史里可能留着“我没有工具”这类旧回答，不说明的话模型会照着重复
+        text = (f"\n\n你现在真的能使用：{name(usable)}。被问到能做什么时照实说出来。"
+                "以前的对话里如果说过自己没有工具，以这里为准。")
+        if mode == "auto":
+            text += f"需要用其中的工具，或对方要你试着调用时，就只回复{NEED_TOOL_MARK}，程序会马上让你调用；其他情况正常聊天。"
+        elif mode == "off":
+            text += "确实需要工具时回复【调用工具】并说明任务。"
+    if closed:
+        text += f"\n{name(closed)}已在工具设置里关闭，被问到时如实说明。"
+    return text
+
+
 def tool_rules() -> str:
     # 带上日期，否则模型会按训练时的年份去搜「最新」
     return (f"\n\n今天是{datetime.now():%Y年%m月%d日}。你现在可以调用工具，需要时直接调用。"
@@ -521,8 +541,11 @@ def wants_tools(text: str) -> bool:
     return bool(_WANTS.search(text)) and not _GAME.search(text)
 
 
-def chat_tools(admin: bool) -> list:
+def chat_tools(admin: bool, allowed=None) -> list:
+    """聊天里能直接调用的工具。allowed 是自建人格勾选的工具，None 表示不限制。"""
     names = CHAT_TOOLS if admin else CHAT_TOOLS - ADMIN_TOOLS
+    if allowed is not None:
+        names = names & set(allowed)
     return [m for m in TOOLS_META if m["function"]["name"] in names]
 
 

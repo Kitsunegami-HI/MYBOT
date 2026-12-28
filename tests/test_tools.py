@@ -16,7 +16,7 @@ from adapters.onebot_adapter import OneBotAdapter
 from core import env_tools, skills, tools, web_tools
 from core.agent_manager import AgentManager
 from core.ai_backend import AIBackend
-from core.personas import Persona
+from core.personas import Persona, PersonaStore, TOOL_LABELS
 
 
 def names():
@@ -303,14 +303,49 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_persona_permissions_still_apply(self):
         persona = Persona("custom", "测试", "冷静", ("calculate",), ())
-        backend = self.backend(message("【调用工具】"), message(calls=[tool_call("web_search", query="x")]),
-                               message("办不了"), message("好"))
         blocked = Mock()
-        with patch.dict(tools.TOOL_MAP, {"web_search": blocked}):
-            await self.agent(backend).process_message("帮我搜一下显卡", user_id="5", persona=persona)
+        for mode, replies, offer in (
+                ("auto", (message(calls=[tool_call("web_search", query="x")]), message("办不了")), 0),
+                ("off", (message("【调用工具】"), message(calls=[tool_call("web_search", query="x")]),
+                         message("办不了"), message("好")), 1)):
+            tools.configure({"tools": {"chat": {"mode": mode}}})
+            with self.subTest(mode=mode), patch.dict(tools.TOOL_MAP, {"web_search": blocked}):
+                agent = self.agent(self.backend(*replies))
+                await agent.process_message("帮我搜一下显卡", user_id="5", persona=persona)
+                offered = self.create.await_args_list[offer].kwargs["tools"]
+                self.assertEqual([m["function"]["name"] for m in offered], ["calculate"])
         blocked.assert_not_called()
-        offered = self.create.await_args_list[1].kwargs["tools"]
-        self.assertEqual([m["function"]["name"] for m in offered], ["calculate"])
+
+    async def test_saved_persona_uses_ticked_tools_in_private_web_chat(self):
+        with TemporaryDirectory() as folder:
+            path = os.path.join(folder, "personas.db")
+            key = PersonaStore(path).save("绯音", "亲近、直白，偶尔嘴硬", ["get_weather", "web_search"], True)
+            persona = PersonaStore(path).resolve(key)       # 重新打开，相当于重启
+        web = dict(user_id="web_console", session_id="web_console", persona=persona)
+        with patch.dict(tools.TOOL_MAP, {"get_weather": lambda city: city + "晴"}):
+            # 看得出要用工具：第一次请求就带上
+            agent = self.agent(self.backend(message(calls=[tool_call("get_weather", city="苏州")]), message("苏州是晴天")))
+            self.assertEqual(await agent.process_message("苏州天气怎么样", **web), "苏州是晴天")
+            sent = self.create.await_args.kwargs
+            self.assertEqual({m["function"]["name"] for m in sent["tools"]}, {"get_weather", "web_search"})
+            self.assertIn("苏州晴", str([m for m in sent["messages"] if m["role"] == "tool"]))
+            self.assertIn("绯音", sent["messages"][0]["content"])
+
+            # 看不出来：模型知道自己有什么，可以要求调用
+            agent = self.agent(self.backend(message(tools.NEED_TOOL_MARK), message("试过了")))
+            self.assertEqual(await agent.process_message("我真装了，你尝试调用一下", **web), "试过了")
+            first, second = (c.kwargs for c in self.create.await_args_list)
+            self.assertIn("天气、联网搜索", first["messages"][0]["content"])
+            self.assertIn("tools", second)
+
+    async def test_persona_is_told_when_a_ticked_tool_is_closed(self):
+        tools.configure({"tools": {"web_search": False}})
+        persona = Persona("custom", "测试", "冷静", ("web_search",), ())
+        await self.agent(self.backend(message("关了"))).process_message("在吗", user_id="5", persona=persona)
+        self.assertIn("联网搜索已在工具设置里关闭", self.create.await_args.kwargs["messages"][0]["content"])
+
+    def test_every_chat_tool_can_be_ticked(self):
+        self.assertLessEqual(tools.CHAT_TOOLS, TOOL_LABELS.keys())
 
     async def test_model_without_tool_support_falls_back(self):
         request = httpx.Request("POST", "https://llm.example")
