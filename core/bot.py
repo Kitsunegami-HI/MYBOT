@@ -11,6 +11,7 @@ class Bot:
         global _bot_instance
         _bot_instance = self
         self.adapters: list[Adapter] = []
+        self._adapter_states = {}
         self.plugin_manager = PluginManager()
         self.start_time = None
         self.running = False
@@ -22,6 +23,7 @@ class Bot:
     def add_adapter(self, adapter: Adapter):
         adapter.register_event_handler(self._handle_event)
         self.adapters.append(adapter)
+        self._adapter_states[id(adapter)] = "ready"
 
     async def _handle_event(self, event: BaseEvent):
         await self.plugin_manager.process_event(event)
@@ -32,25 +34,37 @@ class Bot:
         self.start_time = time.time()
         self.running = True
         self.plugin_manager.load_all()
+        print(f"[插件] 已加载: {list(self.plugin_manager.plugins)}")
 
         # 安全启动每个适配器，单个失败不影响整体
         async def safe_start(adapter):
+            self._adapter_states[id(adapter)] = "running"
             try:
                 await adapter.start()
-            except Exception as e:
-                print(f"[Bot] 适配器 {adapter.platform_name} 异常退出: {e}")
+            except asyncio.CancelledError:
+                self._adapter_states[id(adapter)] = "stopped"
+                raise
+            except Exception as exc:
+                self._adapter_states[id(adapter)] = "failed"
+                print(f"[Bot] 适配器 {adapter.platform_name} 异常退出 ({type(exc).__name__})")
+            else:
+                self._adapter_states[id(adapter)] = "stopped"
 
-        tasks = [asyncio.create_task(safe_start(adapter)) for adapter in self.adapters]
-        await asyncio.gather(*tasks, return_exceptions=True)
+        await asyncio.gather(*(safe_start(adapter) for adapter in self.adapters), return_exceptions=True)
+
+    async def shutdown(self):
+        self.running = False
+        await asyncio.gather(*(adp.stop() for adp in self.adapters),
+                             *(plugin.stop() for plugin in self.plugin_manager.plugins.values()),
+                             return_exceptions=True)
 
     def get_adapters_status(self):
-        return [
-            {
-                "name": adp.platform_name,
-                "running": True
-            }
-            for adp in self.adapters
-        ]
+        """Report the adapter task's lifecycle, independent of transport connectivity."""
+        result = []
+        for adapter in self.adapters:
+            state = self._adapter_states.get(id(adapter), "ready")
+            result.append({"name": adapter.platform_name, "running": state == "running", "state": state})
+        return result
 
     def get_plugins_info(self):
         return [

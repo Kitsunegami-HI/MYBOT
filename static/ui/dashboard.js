@@ -6,7 +6,7 @@ const pages = {
     work:['工作模式','AGENT WORKSPACE'],
     dashboard:['控制中心 / 总览','SYSTEM OVERVIEW'], chat:['对话终端','COMMUNICATION'],
     stats:['数据统计','TELEMETRY'],config:['系统配置','CONFIGURATION'],plugins:['插件管理','EXTENSIONS'],
-    knowledge:['知识库','KNOWLEDGE BASE'],live:['直播管理','BROADCAST'],game:['Minecraft','GAME OPERATIONS'],logs:['事件日志','EVENT LOG']
+    knowledge:['知识库','KNOWLEDGE BASE'],live:['直播控制台','BROADCAST STUDIO'],game:['Minecraft','GAME OPERATIONS'],logs:['事件日志','EVENT LOG']
 };
 function showToast(message){
     const toast=document.getElementById('toast');
@@ -41,7 +41,7 @@ function switchTab(tab,button){
     if(tab==='stats')poll(loadStats);
     if(tab==='logs')poll(loadLogs);
     if(tab==='knowledge')poll(loadKnowledge);
-    if(tab==='live'){poll(loadBiliConfig);poll(updateLiveStatus2);}
+    window.liveStudio?.activate(tab==='live');
     if(tab==='game'){poll(loadMinecraftConfig);poll(loadPackList);poll(updateMcStatus);poll(updateMcBridgeStatus);}
     if(tab==='chat')document.getElementById('chatInput').focus({preventScroll:true});
     if(tab==='work')poll(refreshWork);
@@ -156,8 +156,10 @@ async function loadStatus(){
     ];
     document.getElementById('statusGrid').innerHTML=items.map(([value,label])=>'<div class="status-item"><div class="value">'+escapeHtml(value)+'</div><div class="label">'+label+'</div></div>').join('');
     function badges(id,list){const parent=document.getElementById(id);parent.replaceChildren();list.forEach(item=>{const badge=document.createElement('span');badge.className='badge';badge.textContent=item.name;parent.append(badge);});if(!list.length)parent.textContent='暂未加载';}
-    badges('adapterList',adapters);badges('pluginList',plugins);
-    document.getElementById('adapterCount').textContent=adapters.length+' LOADED';
+    const states = {ready:'待启动',running:'运行中',stopped:'已停止',failed:'异常退出'};
+    badges('adapterList',adapters.map(a=>({name:a.name+' · '+(states[a.state] || (a.running?'运行中':'已停止'))})));
+    badges('pluginList',plugins);
+    document.getElementById('adapterCount').textContent=adapters.filter(a=>a.running).length+' / '+adapters.length+' RUNNING';
     document.getElementById('pluginCount').textContent=plugins.length+' LOADED';
     document.getElementById('aiStatus').textContent=data.ai?.configured?'AI 模型已配置':'等待配置 AI 模型';
     document.getElementById('aiModel').textContent=data.ai?.model||'前往系统配置填写模型与密钥';
@@ -191,7 +193,7 @@ async function loadLogs(){
 async function clearLogs(){await apiFetch('/api/logs/clear',{method:'POST'});await loadLogs();showToast('日志已清空');}
 // ===== 聊天 =====
 function appendChat(role,message){
-    document.getElementById('chatEmpty')?.remove();
+    document.querySelector('#chatBox .chat-empty')?.remove();
     const line=document.createElement('div');line.className='chat-msg '+role;line.textContent=message;
     const box=document.getElementById('chatBox');box.append(line);box.scrollTop=box.scrollHeight;return line;
 }
@@ -200,13 +202,15 @@ function clearChat(){if(chatBusy){showToast('请等待当前回复完成');retur
 async function sendChat(){
     const input=document.getElementById('chatInput'),message=input.value.trim();if(!message||chatBusy)return;
     chatBusy=true;const button=document.getElementById('sendChatButton');button.disabled=true;button.textContent='等待回复';
+    window.personStudio?.lock(true);
+    const persona=window.personStudio?.active() || 'default';
     appendChat('user',message);input.value='';const pending=appendChat('bot pending','正在等待 AI 回复…');
     const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),35000);
     try{
-        const response=await apiFetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message}),signal:controller.signal});
+        const response=await apiFetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message,persona}),signal:controller.signal});
         const data=await response.json();pending.classList.remove('pending');pending.textContent=data.reply||'没有收到回复，请稍后重试';
     }catch(error){pending.classList.remove('pending');pending.textContent=error.name==='AbortError'?'回复超时，请稍后重试':error.message||'连接失败，请稍后重试';}
-    finally{clearTimeout(timeout);chatBusy=false;button.disabled=false;button.textContent='发送消息';const box=document.getElementById('chatBox');box.scrollTop=box.scrollHeight;input.focus({preventScroll:true});}
+    finally{clearTimeout(timeout);chatBusy=false;window.personStudio?.lock(false);button.disabled=false;button.textContent='发送消息';const box=document.getElementById('chatBox');box.scrollTop=box.scrollHeight;input.focus({preventScroll:true});}
 }
 
 // ===== 配置 =====
@@ -296,7 +300,7 @@ async function loadAgentConfig(){
     document.getElementById('context_rounds').value=liveCfg.context_rounds||6;
     document.getElementById('reply_max_length').value=liveCfg.reply_max_length||50;
     document.getElementById('live_rtmp_url').value=liveCfg.rtmp_url||'';
-    document.getElementById('live_rtmp_key').value=liveCfg.rtmp_key||'';
+    document.getElementById('live_rtmp_key').placeholder=liveCfg.rtmp_key?'已保存，留空不修改':'未配置';
     document.getElementById('live_ffmpeg_path').value=liveCfg.ffmpeg_path||'ffmpeg';
     var bili=d.bilibili_live||{};
     document.getElementById('bili_admin_users').value=(bili.admin_users||[]).join(',');
@@ -341,8 +345,7 @@ async function saveAgentConfig(){
         telegram:{enabled:document.getElementById('tg_token').value!=='',bot_token:document.getElementById('tg_token').value},
         live:{enabled:document.getElementById('live_enabled').checked,topic:document.getElementById('live_topic').value,
               sister_name:document.getElementById('sister_name').value,sister_persona:document.getElementById('sister_persona').value,
-              danmaku_retention:parseInt(document.getElementById('danmaku_retention').value)||5,context_rounds:parseInt(document.getElementById('context_rounds').value)||6,reply_max_length:parseInt(document.getElementById('reply_max_length').value)||50,
-              rtmp_url:document.getElementById('live_rtmp_url').value,rtmp_key:document.getElementById('live_rtmp_key').value,ffmpeg_path:document.getElementById('live_ffmpeg_path').value||'ffmpeg'},
+              danmaku_retention:parseInt(document.getElementById('danmaku_retention').value)||5,context_rounds:parseInt(document.getElementById('context_rounds').value)||6,reply_max_length:parseInt(document.getElementById('reply_max_length').value)||50},
         bilibili_live:{admin_users:document.getElementById('bili_admin_users').value.split(',').map(s=>s.trim()).filter(Boolean),
                        blacklist_users:document.getElementById('bili_blacklist_users').value.split(',').map(s=>s.trim()).filter(Boolean)},
         vmc:{enabled:document.getElementById('vmc_enabled').checked,
@@ -359,44 +362,6 @@ async function reloadConfig(){
     showToast(d.status==='ok'?'配置已重载':'重载失败');
 }
 
-// ===== 直播 =====
-async function startLiveFromPage(){ var topic=document.getElementById('live_topic').value; var withStream=document.getElementById('live_with_stream').checked; var r=await apiFetch('/api/live/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({topic:topic,stream:withStream})}); var d=await r.json(); showToast(d.message||'已开播'); updateLiveStatus2(); }
-async function endLiveFromPage(){ var r=await apiFetch('/api/live/stop',{method:'POST'}); var d=await r.json(); showToast(d.message||'已下播'); updateLiveStatus2(); }
-async function switchSisFromPage(){ var r=await apiFetch('/api/live/switch_sis',{method:'POST'}); var d=await r.json(); showToast(d.message||'已切换'); updateLiveStatus2(); }
-async function switchSisterFromPage(){ var r=await apiFetch('/api/live/switch_sister',{method:'POST'}); var d=await r.json(); showToast(d.message||'已切换'); updateLiveStatus2(); }
-async function updateLiveStatus2(){ var r=await apiFetch('/api/live/status'); var d=await r.json();
-    document.getElementById('liveStatusText2').textContent=d.status==='offline'?'离线':d.status==='sis'?'妹妹直播中':'姐姐直播中';
-    document.getElementById('liveViewers2').textContent=d.viewers; document.getElementById('liveLikes2').textContent=d.likes;
-    var history=d.history||[]; var logHtml='';
-    history.forEach(function(h){ var role=h.role==='host'?'▣':'▫'; var name=h.name||h.user_name||''; logHtml+='<div style="margin-bottom:4px;">'+role+' <b>'+name+'</b>: '+h.content+'</div>'; });
-    document.getElementById('liveDanmakuLog').innerHTML=logHtml||'暂无弹幕';
-}
-async function saveBiliConfig(){
-    var r=await apiFetch('/api/config'); var c=await r.json(); c.bilibili_live=c.bilibili_live||{};
-    c.bilibili_live.room_id=document.getElementById('bili_room_id').value;
-    c.bilibili_live.cookie=document.getElementById('bili_cookie').value;
-    c.bilibili_live.uid=document.getElementById('bili_uid').value;
-    c.bilibili_live.admin_users=document.getElementById('bili_admin_users_live').value.split(',').map(s=>s.trim()).filter(Boolean);
-    c.bilibili_live.blacklist_users=document.getElementById('bili_blacklist_users_live').value.split(',').map(s=>s.trim()).filter(Boolean);
-    await apiFetch('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(c)});
-    showToast('B站配置已保存，请重启框架使直播适配器生效');
-}
-async function loadBiliConfig(){
-    var r=await apiFetch('/api/config'); var d=await r.json(); var b=d.bilibili_live||{};
-    document.getElementById('bili_room_id').value=b.room_id||'';
-    document.getElementById('bili_cookie').value=b.cookie||'';
-    document.getElementById('bili_uid').value=b.uid||'';
-    document.getElementById('bili_admin_users_live').value=(b.admin_users||[]).join(',');
-    document.getElementById('bili_blacklist_users_live').value=(b.blacklist_users||[]).join(',');
-}
-async function saveLiveStreamConfig(){
-    var r=await apiFetch('/api/config'); var c=await r.json(); c.live=c.live||{};
-    c.live.rtmp_url=document.getElementById('live_rtmp_url').value;
-    c.live.rtmp_key=document.getElementById('live_rtmp_key').value;
-    c.live.ffmpeg_path=document.getElementById('live_ffmpeg_path').value||'ffmpeg';
-    await apiFetch('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(c)});
-    showToast('推流配置已保存');
-}
 
 // ===== 插件 =====
 async function loadPluginCards(){
@@ -572,7 +537,6 @@ setInterval(()=>{
     if(document.hidden)return;
     if(currentTab==='logs')poll(loadLogs);
     if(currentTab==='stats')poll(loadStats);
-    if(currentTab==='live')poll(updateLiveStatus2);
     if(currentTab==='game'){poll(updateMcStatus);poll(updateMcBridgeStatus);}
 },4000);
 document.addEventListener('visibilitychange',()=>viewerCommand('pause',document.hidden||currentTab!=='dashboard'));

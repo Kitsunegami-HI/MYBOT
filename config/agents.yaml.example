@@ -35,6 +35,8 @@ behavior:
 # 开启后她会定时自己醒来，想想自己的目标、上网查东西、写日记。不会给任何人发消息，也不影响聊天。
 autonomy:
   enabled: false
+  actor: default                # 建议从对话页选择独处人格，切换人格共用每日总预算
+  workspace: false              # 仅限她的作品库和数值实验解释器
   model: ""                     # 留空：DeepSeek 官方接口用 deepseek-flash，其他接口用 llm_sub_model
   interval_minutes: 60          # 平均多久醒一次（最短 10）；没事可做时会自动拉长
   active_hours: [9, 23]         # 只在这个时间段内醒来
@@ -117,11 +119,12 @@ vrm:
 
 # ---------- 直播 / Minecraft ----------
 live:
-  enabled: false
+  max_ai_calls: 60              # 每场主持、准备互动、弹幕筛选和生成回复的调用次数合计，1–3000
+  enabled: false                # 开启后可在直播控制台手动连接 B 站，彩排无需开启
   topic: "今天和大家随便聊聊~"
   sister_name: "小莓"
 bilibili_live:
-  room_id: 0                    # 填直播间号且填了 cookie 才会启用
+  room_id: 0                    # 需要房间号和 Cookie，点「连接弹幕」时使用
   cookie: ""                    # 含 SESSDATA，等同登录态，切勿外传
   uid: ""
 minecraft:

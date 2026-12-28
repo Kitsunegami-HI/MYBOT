@@ -1,0 +1,94 @@
+/* Shared persona controls, scoped to the private console and the studio. */
+.person-bar,.person-top,.person-actions,.person-check,.air-profile,.air-plan,#airBallot,
+#personEvents>div,#personGrowth>div,.person-tags,#personOptions,#personShow {
+  display:flex; align-items:center; gap:10px;
+}
+.person-bar {padding:12px 22px;border-bottom:1px solid var(--border);flex-wrap:wrap}
+.person-bar label,.air-profile label {font-size:13px;color:var(--text2);margin:0}
+.person-bar select,#tab-live .air-profile select {width:auto;max-width:180px;min-width:104px;height:34px;padding:4px 9px;margin:0}
+#personManage {margin-left:auto}
+.chat-side h3,#personDialog h3 {font-size:14px;font-weight:600;margin:15px 0 8px}
+.chat-side :is(p,h2),#personDialog :is(p,strong) {overflow-wrap:anywhere}
+.person-tags {gap:7px;flex-wrap:wrap;margin:8px 0 16px}
+.person-tags span,#airKind {color:var(--accent);background:#eddf4b0d;border:1px solid #eddf4b44;padding:4px 8px;font-size:12px}
+#personDialog {width:min(540px,94vw);max-height:90dvh;overflow:auto;margin:auto;background:var(--card);color:var(--text);padding:0;border:1px solid var(--border);box-shadow:0 18px 70px #0006}
+#personDialog::backdrop {background:#020807b8}
+.person-top,.person-actions {justify-content:space-between}
+.person-top {padding:18px 22px;border-bottom:1px solid var(--border);background:var(--card);position:sticky;top:0;z-index:2}
+.person-top h2 {font-size:20px;margin:4px 0 0}
+.person-body {padding:18px 22px}
+#personDialog [hidden],#tab-live #airProgram[hidden],#airBallot[hidden] {display:none}
+#personDialog :is(input,select,textarea) {margin:0;min-width:0}
+#personDialog textarea {resize:vertical}
+#personDialog label,#personDialog legend {color:var(--text);font-size:14px;font-weight:500}
+#personDialog label {margin:12px 0 7px}
+#personDialog .person-check {gap:7px}
+#personDialog .person-check input {width:15px;height:15px;accent-color:var(--accent)}
+#personDialog fieldset {border:1px solid var(--border);padding:6px 13px;margin:18px 0;min-width:0}
+#personDialog fieldset label {margin:5px 0 8px}
+#personDialog legend {padding:0 6px}
+#personOptions,#personShow {flex-wrap:wrap;gap:8px 17px}
+#personDialog small,#personDialog p,#personEvents time {font-size:12px;line-height:1.75;color:var(--text2)}
+#personDialog p {font-size:14px}
+#personAdd {border-block:1px solid var(--border);padding:5px 0 13px;margin-top:16px}
+#tab-live .air-personas[hidden] {display:none}
+#personDialog details {margin:15px 0 0;padding:12px;background:#92e7cf09;border:1px solid var(--border)}
+#personDialog summary {font-size:14px;cursor:pointer;color:var(--accent)}
+#personStudio .person-actions {margin:10px 0;font-size:14px}
+#personStudio button {flex:none}
+#personStudio pre {white-space:pre-wrap;overflow-wrap:anywhere;max-height:32vh;overflow:auto;padding:12px;background:#060d1022;font:13px/1.7 var(--mono)}
+#personWorks button {max-width:100%;overflow-wrap:anywhere;white-space:normal;margin:3px}
+#personWorks p {margin:4px 0}
+#personWorks b {font-size:13px}
+#personTrial {border-top:1px solid var(--border);margin-top:12px}
+#personThoughts article {margin-top:10px;padding:8px 0;border-top:1px solid var(--border);font-size:13px}
+#personThoughts button {flex:none}
+#personThoughts p {margin:6px 0}
+#personDialog #personExample {color:var(--accent);margin-top:10px}
+#personJM .person-actions label {display:grid;gap:6px;min-width:0;flex:1}
+#personJM .person-actions label:last-child {flex:0 0 105px}
+#personJM .person-check input {flex:none}
+#personJM p {margin:10px 0}
+#personNotes article {border-top:1px solid var(--border);padding:10px 0 4px}
+#personNotes article b {font-size:13px}
+#personNotes article p {margin:4px 0}
+#personJM small {display:block;overflow-wrap:anywhere}
+#personStop {white-space:nowrap}
+#personRead .person-actions {justify-content:end;margin-top:10px}
+#personDialog #personReaction {color:var(--text);overflow-wrap:anywhere}
+#personAdd .person-actions {margin-bottom:8px;gap:6px;font-size:13px}
+#personDialog #personAmount {flex:0 0 60px;padding-inline:6px}
+#personAdd button {white-space:nowrap}
+#personEvents>div {flex-wrap:wrap;padding:10px 0;border-bottom:1px dashed var(--border);font-size:13px;gap:7px}
+#personEvents b {color:var(--accent);overflow-wrap:anywhere}
+#personEvents time {margin-left:auto}
+#personGrowth>div {margin-top:10px;font-size:13px}
+#personGrowth meter {flex:1;accent-color:var(--accent)}
+#personFeedback:not(:empty),#personMore {margin-top:12px;color:var(--accent);font-size:13px}
+.air-profile {margin-bottom:12px;flex-wrap:wrap;gap:8px}
+#airAbilities {font-size:12px;color:var(--text2);margin-left:auto}
+#airProgram {padding:11px 14px;margin-bottom:13px;position:relative;background:#77cdb00a;border:1px solid var(--line)}
+.air-plan {gap:9px}
+#airKind {color:var(--mint);border-color:#92e7cf44;background:#92e7cf0a;white-space:nowrap}
+#airSegment {min-width:0;overflow-wrap:anywhere;font-size:14px}
+#airCountdown {margin-left:auto;font:12px var(--mono);white-space:nowrap;color:var(--text2)}
+#airAdvance {white-space:nowrap}
+#airPlanNote {margin-top:5px;color:var(--text2);font-size:12px}
+#airProgress {position:absolute;inset:auto 0 0;width:100%;height:2px;appearance:none;border:none;background:transparent;accent-color:var(--mint)}
+#airProgress::-webkit-progress-bar {background:transparent}
+#airProgress::-webkit-progress-value {background:var(--mint)}
+#airBallot {margin:9px 0 3px}
+#tab-live #airBallot button {flex:1;padding:8px 5px;font-size:13px;color:var(--text);border:1px solid var(--line);overflow-wrap:anywhere}
+#tab-live #airBallot button:hover:enabled {border-color:var(--mint);color:var(--mint)}
+@media(max-width:620px) {
+  .person-bar {gap:7px;padding:10px}
+  .person-bar label {display:none}
+  .person-bar select {flex:1;min-width:70px}
+  .person-bar .btn {padding-inline:8px}
+  .person-body,.person-top {padding:14px}
+  #personDialog :is(input,select) {font-size:13px;padding-inline:6px}
+  #airProgram {padding:8px}
+  .air-plan {gap:6px}
+  #airSegment {font-size:13px}
+  #airAbilities {font-size:11px}
+}

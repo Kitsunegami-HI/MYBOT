@@ -142,6 +142,37 @@ class DiaryTests(StoreTestCase):
 
 
 class PrivacyTests(StoreTestCase):
+    def test_private_event_not_found_by_subject_object_or_alias_in_public(self):
+        me = self.store.touch_user("onebot", "1", "私聊称呼", "private")
+        other = self.store.touch_user("onebot", "2", "小乙", "group:1")
+        event, _ = self.store.record_event(me, "送了", "生日蛋糕", object_uid=other, scope="private")
+        self.assertIn("生日蛋糕", self.store.build_context(me, private_chat=True))
+        for uid, private in [(me, False), (other, True), (other, False)]:
+            self.assertNotIn("生日蛋糕", self.store.build_context(uid, "私聊称呼送了生日蛋糕", private_chat=private))
+        res = self.store.observe_message("onebot", "2", "私聊称呼送了生日蛋糕吗", scope="group:1")
+        self.assertNotIn(event, res["mentioned"])
+        self.assertIsNone(self.store.mention(event, by_uid=other, scope="private"))
+        self.assertEqual(self.store.get_event(event)["mention_count"], 1)
+
+    def test_public_version_of_private_fact_is_separate(self):
+        first = self.store.observe_message("onebot", "1", "我去了上海", scope="private")["created"][0]
+        second = self.store.observe_message("onebot", "1", "我去了上海", scope="group:5")["created"][0]
+        self.assertNotEqual(first, second)
+        self.assertEqual([e["id"] for e in self.store.events_for("onebot:1")], [second])
+
+    def test_public_context_uses_public_alias_and_omits_unscoped_profile(self):
+        uid = self.store.touch_user("onebot", "1", "群昵称", "group:2")
+        self.store.record_event(uid, "去了", "上海", scope="group:2")
+        self.store.touch_user("onebot", "1", "私聊称呼", "private")
+        self.store.set_profile(uid, "工作地点", "秘密地点")
+        self.store.set_impression(uid, "个人印象")
+        group = self.store.build_context(uid)
+        self.assertIn("群昵称", group)
+        private = self.store.build_context(uid, private_chat=True)
+        for fact in ("秘密地点", "私聊称呼", "个人印象"):
+            self.assertNotIn(fact, group)
+            self.assertIn(fact, private)
+
     def test_xp_goes_to_personal_area_not_diary(self):
         res = self.store.observe_message("onebot", "1", "我的xp是猫耳女仆", scope="group:1")
         self.assertEqual(res["created"], [])
@@ -178,6 +209,21 @@ class PrivacyTests(StoreTestCase):
 
 
 class BackendIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_stateless_calls_neither_read_nor_append_chat_memory(self):
+        from core.ai_backend import AIBackend
+        backend = AIBackend(model="m", system_prompt="人设")
+        create = AsyncMock(return_value=SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content="好", tool_calls=None))],
+            usage=SimpleNamespace(total_tokens=9)))
+        backend.client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+        backend.long_memory["备注"] = "秘密"
+        backend.conversation_history.append({"role": "user", "content": "昨天的私聊"})
+        await backend.chat("你好", extra_context="本场", remember=False)
+        self.assertEqual(create.await_args.kwargs["messages"], [
+            {"role": "system", "content": "人设本场"}, {"role": "user", "content": "你好"}])
+        self.assertEqual(len(backend.conversation_history), 1)
+        self.assertEqual(backend.total_tokens, 9)
+
     async def test_extra_context_reaches_system_prompt(self):
         from core.ai_backend import AIBackend
         backend = AIBackend(model="m", system_prompt="人设")
