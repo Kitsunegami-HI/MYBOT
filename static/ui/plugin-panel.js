@@ -1,7 +1,6 @@
 /* 插件 / 技能库 / 工具库面板。HUD（/）和新版控制台（/console）共用。
    文字一律用 textContent 写入：插件信息来自第三方，不能当 HTML 解析。 */
 window.createPluginPanel = function (root, { api, toast }) {
-  'use strict';
   const state = { tab: 'plugins', query: '', open: '', adding: false, draft: {}, plugins: [], skills: { enabled: true, skills: [] }, tools: { mode: 'auto', tools: [] } };
   const STATUS = { running: '运行中', disabled: '已停用', error: '出错', pending: '未加载' };
   const TYPES = { string: '文字', number: '数字', integer: '整数', boolean: '开关', array: '列表', object: 'JSON' };
