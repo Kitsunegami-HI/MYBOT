@@ -26,7 +26,7 @@
 
 ## 工具与文件范围
 
-工具包括 `calculate`、`get_current_time`、`web_search`、`get_weather`，以及 `workspace_list/read/write/check`。天气查询没有配置真实 API Key 时会返回模拟数据，harness 会将它标为未通过验证。
+工具包括 `calculate`、`get_current_time`、`web_search`、`read_webpage`、`get_weather`，以及 `workspace_list/read/write/check`。在 `tools` 配置里关掉的工具不会出现在这里。天气默认使用免 key 的 Open-Meteo；工具返回失败时，harness 会标为未通过验证。
 
 每个任务的文件仅位于 `data/work/<task_id>/files/`。禁止绝对路径、跨目录路径和 Windows 盘符/备用数据流路径；不能通过工具访问主程序目录、用户文件或环境变量。每个文件最多 100 KB，每个任务最多 50 个文件、总计 1 MB。当前不提供任意 shell、代码执行或 Minecraft 写操作。
 

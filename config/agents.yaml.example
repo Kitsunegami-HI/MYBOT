@@ -133,8 +133,42 @@ minecraft:
   proactive_interval: 30
 
 # ---------- 工具 / 工作模式 ----------
+# 密钥写在 config/.env（改完要重启），开关改完下一条消息就生效。发 /tools 可以看每个工具的状态。
+# 完整说明见 docs/TOOLS_AND_SKILLS.md。任何工具都能用「工具名: {enabled: false}」单独关掉。
 tools:
+  proxy: ""                     # 联网工具专用代理，例如 http://127.0.0.1:7890；留空则用系统代理
+  shared_dir: data/shared       # bot 能看到的唯一文件夹
+  chat:
+    mode: auto                  # auto：需要时才用工具 | always：每句都带 | "off"：普通聊天不用
+    max_rounds: 3
+    max_seconds: 25             # 查资料阶段最多花多久
+  web_search:
+    enabled: true
+    provider: auto              # auto | bocha | tavily | searxng | ddgs
+    searxng_url: ""             # 自建 SearXNG 时填写
+    max_results: 5
+    daily_limit: 200            # 每天最多搜几次，0 为不限
+    fallback: true              # 付费搜索失败时改用免费的 ddgs
+  read_webpage:
+    enabled: true
+    max_chars: 6000
+    jina_fallback: false        # 正文读不到时把网址交给第三方 r.jina.ai 再试
+  get_weather: {enabled: true}  # 免 key；填了和风天气 key 则优先用和风
   weather_api_key: ""
+  get_current_time: {enabled: true}
+  calculate: {enabled: true}
+  system_status: {enabled: true}   # 以下四个仅管理员可用
+  list_files: {enabled: true}
+  read_file: {enabled: true}
+  save_note: {enabled: true}
+
+# ---------- 技能（skills/<名字>/SKILL.md） ----------
+skills:
+  enabled: true
+  web-research: {enabled: true}
+  fact-check: {enabled: true}
+  daily-brief: {enabled: true}
+  file-digest: {enabled: true}
 
 # 仅工作模式入口使用 harness；普通聊天仍使用现有流程。
 work_mode:

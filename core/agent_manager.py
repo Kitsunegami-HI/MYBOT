@@ -16,10 +16,12 @@ from datetime import datetime
 from typing import Optional
 
 import pygame
+from openai import BadRequestError
 
 from .ai_backend import AIBackend
 from .user_memory import UserMemoryStore
 from .bootstrap import ensure_config
+from . import tool_settings, tools
 from .tools import TOOLS_META, TOOL_MAP
 from .knowledge import KnowledgeBase
 from .affection import AffectionManager
@@ -348,9 +350,8 @@ class AgentManager:
                 self.sub_ai = None
                 logger.warning("⚠️ LLM API Key 未配置，AI 对话不可用，但表情/动画控制仍可工作")
 
-        import core.tools as tools
-        tools_config = config.get("tools", {})
-        tools.WEATHER_API_KEY = tools_config.get("weather_api_key", None)
+        tools.configure(config)
+        tools.WEATHER_API_KEY = (config.get("tools") or {}).get("weather_api_key", None)
 
         if self.tts is None:
             self.tts = TTSEngine(config)
@@ -509,6 +510,31 @@ class AgentManager:
         admins = self.permissions_config.get("admin_users", [])
         return _id_in(user_id, admins)
 
+    def can_use_admin_tools(self, user_id: str) -> bool:
+        """管理员名单，加上本机控制台和已登录的 Web 控制台"""
+        return user_id in ("web_console", "console_user") or self.is_admin(user_id)
+
+    async def _chat_with_tools(self, user_message: str, backend: AIBackend, user_id: str, extra_context: str):
+        """普通聊天直接用工具。模型接口不支持工具时返回 None，由调用方改走普通回复。"""
+        available = tools.chat_tools(self.can_use_admin_tools(user_id))
+        if not available:
+            return None
+
+        async def execute(call):
+            return (await self._execute_tool_calls([call], user_id=user_id))[0]
+
+        try:
+            result = await backend.chat_with_tools(
+                user_message, available, execute, extra_context=extra_context + tools.TOOL_RULES,
+                max_rounds=tool_settings.number("chat", "max_rounds", 3, 1, 6),
+                max_seconds=tool_settings.number("chat", "max_seconds", 25, 5, 60))
+        except BadRequestError as e:
+            logger.warning(f"当前模型接口不接受工具调用，改为普通回复: {e}")
+            return None
+        ws.stats["total_tokens"] += result["tokens"]
+        ws.stats["tool_calls"] += result["calls"]
+        return result["content"].replace(tools.NEED_TOOL_MARK, "").strip() or None
+
     def is_user_blocked(self, user_id: str) -> bool:
         blacklist = self.permissions_config.get("blacklist_users", [])
         return _id_in(user_id, blacklist)
@@ -591,12 +617,24 @@ class AgentManager:
                 outputs.append(f"好感度已更新：{delta}")
                 continue
             func = TOOL_MAP.get(func_name)
+            if func and not tool_settings.tool_enabled(func_name):
+                outputs.append(f"{func_name}结果：失败：这个工具已在配置里关闭（tools.{func_name}.enabled）")
+                continue
+            if func and func_name in tools.ADMIN_TOOLS and not self.can_use_admin_tools(user_id):
+                outputs.append(f"{func_name}结果：失败：这个工具只有管理员能用")
+                continue
             if func:
                 try:
-                    res = func(**args)
+                    if inspect.iscoroutinefunction(func):
+                        res = func(**args)
+                    else:
+                        # 联网、读文件都是同步函数，放到线程里，不卡住其他人的聊天和口型动画
+                        res = await asyncio.wait_for(asyncio.to_thread(func, **args), 25)
                     # 支持异步工具（Minecraft 工具会等待桥接器回报真实结果）
                     if inspect.isawaitable(res):
                         res = await res
+                except asyncio.TimeoutError:
+                    res = "失败：工具超时"
                 except Exception as e:
                     res = f"工具执行出错: {e}"
                 outputs.append(f"{func_name}结果：{res}")
@@ -1069,14 +1107,27 @@ class AgentManager:
                 enriched = user_message
                 if kb_results:
                     enriched = user_message + "\n\n相关知识：\n" + "\n---\n".join(kb_results)
-                main_result = await main_backend.chat(enriched, **memory_kwargs)
-                main_content = main_result["content"]
-                ws.stats["total_tokens"] += main_result.get("tokens", 0)
-                need_tool = any(kw in main_content for kw in ["【调用工具】", sub_name, "帮我查", "帮我算", "帮我搜", "管家"])
+                mode = tools.chat_mode()
+                reply = None
+                if mode == "always" or (mode == "auto" and tools.wants_tools(user_message)):
+                    reply = await self._chat_with_tools(enriched, main_backend, user_id, memory_ctx)
+                    mode = "off"          # 已经试过工具，下面的普通回复不再提示
+                if reply is None:
+                    # 普通闲聊仍只调用一次模型，只多带一句提示
+                    if mode == "auto" and tools.chat_tools(False):
+                        memory_kwargs = {"extra_context": memory_ctx + tools.CHAT_HINT}
+                    main_result = await main_backend.chat(enriched, **memory_kwargs)
+                    main_content = main_result["content"]
+                    ws.stats["total_tokens"] += main_result.get("tokens", 0)
+                    if mode == "auto" and tools.NEED_TOOL_MARK in main_content:
+                        main_backend.forget_last_turn()
+                        reply = await self._chat_with_tools(enriched, main_backend, user_id, memory_ctx) \
+                            or "这个要上网查才知道，但现在的模型接口用不了工具。"
+                need_tool = reply is None and any(kw in main_content for kw in ["【调用工具】", sub_name, "帮我查", "帮我算", "帮我搜", "管家"])
                 if need_tool:
                     ws.stats["tool_calls"] += 1
                     reply = await self._handle_tool_chain(user_message, main_backend, sub_backend, user_id)
-                else:
+                elif reply is None:
                     reply = main_content
 
             if self.content_filter and not self.content_filter.check(reply):
@@ -1122,7 +1173,7 @@ class AgentManager:
                 continue
             tool_outputs = await self._execute_tool_calls(tool_calls, user_id=user_id)
             combined = "\n".join(tool_outputs)
-            if "出错" in combined or "失败" in combined:
+            if any(tools.is_failure(output) for output in tool_outputs):
                 current_task = f"管家执行有误：{combined}\n请修正参数后重试，大小姐原始吩咐：{user_message}"
                 continue
             final = await main_backend.chat(f"管家汇报如下：\n{combined}\n请大小姐用你的语气告诉用户结果。")

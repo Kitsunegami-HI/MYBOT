@@ -39,6 +39,13 @@ jobs:
           # Test-only: FastAPI's TestClient (used by tests/test_workflow.py WorkAPITests) needs httpx
           pip install httpx
 
+      # Real network calls to third-party sites: informative only, never blocks the build
+      - name: Live web tools smoke test
+        continue-on-error: true
+        env:
+          MYBOT_LIVE_WEB: "1"
+        run: python -m unittest tests.test_live_web -v
+
       - name: Run tests
         env:
           PYTHONUNBUFFERED: "1"

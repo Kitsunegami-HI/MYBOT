@@ -1,5 +1,7 @@
+import asyncio
 import json
 import os
+import time
 from openai import AsyncOpenAI
 
 MAX_FACTS = 20
@@ -114,6 +116,69 @@ class AIBackend:
             "tool_calls": choice.message.tool_calls,
             "tokens": response.usage.total_tokens if response.usage else 0
         }
+
+    async def chat_with_tools(self, user_message: str, tools: list, execute, extra_context: str = "",
+                              max_rounds: int = 3, max_seconds: float = 25) -> dict:
+        """
+        带工具的一轮对话：模型要用工具就执行并把结果交回去，直到给出回答。
+        execute(tool_call) 返回工具结果文本。历史里只存用户原话和最终回答，不存网页正文。
+        到轮次或时间上限后不再允许调用工具，直接用已有资料作答。
+        """
+        if not self.client:
+            return {"content": "未配置 API Key，请在仪表盘中填入 API Key", "tokens": 0, "calls": 0}
+        messages = [{"role": "system", "content":
+                     self.system_prompt + build_memory_context(self.long_memory) + (extra_context or "")}]
+        messages.extend(self.conversation_history[-self.max_history:])
+        messages.append({"role": "user", "content": user_message})
+        deadline = time.monotonic() + max_seconds
+        tokens = calls = 0
+        content = ""
+        for round_number in range(max_rounds + 1):
+            last = round_number == max_rounds or time.monotonic() >= deadline
+            response = await self.client.chat.completions.create(
+                model=self.model, messages=messages, temperature=0.7, tools=tools,
+                tool_choice="none" if last else "auto")
+            if response.usage:
+                tokens += response.usage.total_tokens
+            message = response.choices[0].message
+            content = message.content or ""
+            if last or not message.tool_calls:
+                break
+            wanted = message.tool_calls
+            reply = {"role": "assistant", "content": content, "tool_calls": [
+                {"id": c.id, "type": "function", "function": {
+                    "name": c.function.name, "arguments": c.function.arguments}} for c in wanted]}
+            # DeepSeek 等思考模型要求在工具回合里带回思考内容
+            reasoning = getattr(message, "reasoning_content", None)
+            if isinstance(reasoning, str):
+                reply["reasoning_content"] = reasoning
+            messages.append(reply)
+
+            async def run(index, call):
+                left = deadline - time.monotonic()
+                if index >= 4 or left <= 0:
+                    return "失败：本轮工具调用太多或时间用完，已跳过"
+                try:
+                    return await asyncio.wait_for(execute(call), left)
+                except asyncio.TimeoutError:
+                    return "失败：工具超时"
+
+            results = await asyncio.gather(*(run(i, c) for i, c in enumerate(wanted)))
+            calls += len(wanted)
+            messages.extend({"role": "tool", "tool_call_id": c.id, "content": str(r)}
+                            for c, r in zip(wanted, results))
+        content = content.strip() or "查了一下，但没能整理出结果，请换个说法再试试。"
+        self.total_tokens += tokens
+        self.conversation_history.append({"role": "user", "content": user_message})
+        self.conversation_history.append({"role": "assistant", "content": content})
+        self.conversation_history = self.conversation_history[-self.max_history:]
+        self._save_memory()
+        return {"content": content, "tokens": tokens, "calls": calls}
+
+    def forget_last_turn(self):
+        """去掉刚写入的一问一答（模型只回了「需要查资料」标记时用）。"""
+        del self.conversation_history[-2:]
+        self._save_memory()
 
     async def chat_stream(self, user_message: str, enable_tools: bool = False, tools: list = None,
                           extra_context: str = ""):

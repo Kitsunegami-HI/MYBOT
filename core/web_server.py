@@ -718,7 +718,7 @@ async def chat_with_bot(request: Request):
     try:
         from plugins.agent_plugin import agent
         reply = await asyncio.wait_for(
-            agent.process_message(msg, user_id="web_console", session_id="web_console"), timeout=30)
+            agent.process_message(msg, user_id="web_console", session_id="web_console"), timeout=75)  # 联网查资料要几轮
         return {"reply": reply}
     except asyncio.TimeoutError:
         return {"reply": "AI 思考太久了，请稍后再试~"}
