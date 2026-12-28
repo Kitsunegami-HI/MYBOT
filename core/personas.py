@@ -10,7 +10,11 @@ import sqlite3
 import uuid
 
 
-TOOL_LABELS = {"calculate": "计算", "get_current_time": "时间", "web_search": "联网搜索", "read": "共读",
+# 前十项是聊天里能直接调用的工具，名字和 core/tools.py 的 CHAT_TOOLS 一致；其余是单独的功能
+TOOL_LABELS = {"calculate": "计算", "get_current_time": "时间", "web_search": "联网搜索",
+               "read_webpage": "读网页", "get_weather": "天气", "use_skill": "技能",
+               "system_status": "电脑状态", "list_files": "列出共享文件", "read_file": "读共享文件",
+               "save_note": "记笔记", "read": "共读",
                "prompt": "互动出题", "poll": "弹幕投票", "jm": "JM 自主阅读"}
 
 # These lines are also examples for the model. Offline and model-backed turns
@@ -105,7 +109,7 @@ class Persona:
             return ""
         names = "、".join(TOOL_LABELS[k] for k in (self.live if live else self.chat))
         policy = (f"直播环节允许{names or '自由交流和倾听'}，不调用私聊工具。" if live else
-                  f"只能请管家使用{names}，确需工具时回复【调用工具】并说明任务。" if names else
+                  f"你被授权使用这些工具：{names}。没列出的不能用。" if names else
                   "只陪伴聊天，不调用工具，不假装执行任务。")
         if self.jm:
             policy += "只有控制台能启动自主阅读。只凭自己的逐页笔记谈读过的内容，不虚构读过的页、经历或书名。"

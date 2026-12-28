@@ -517,9 +517,10 @@ class AgentManager:
         return user_id in ("web_console", "console_user") or self.is_admin(user_id)
 
     async def _chat_with_tools(self, user_message: str, backend: AIBackend, user_id: str, extra_context: str,
-                               *, every: bool = False, allowed=None, max_rounds: int = None):
+                               *, every: bool = False, allowed=None, max_rounds: int = None, persona_mode: bool = False):
         """
         让模型边用工具边回答。every=True 是管家流程，可用全部工具（受 allowed 限制），并按顺序执行。
+        返回 {"content": 回答, "note": 自建人格的摘记}。
         没有可用工具，或模型接口不支持工具时返回 None，由调用方改走普通回复。
         """
         admin = self.can_use_admin_tools(user_id)
@@ -527,7 +528,7 @@ class AgentManager:
             available = [m for m in self._persona_tools(allowed)
                          if admin or m["function"]["name"] not in tools.ADMIN_TOOLS]
         else:
-            available = tools.chat_tools(admin)
+            available = tools.chat_tools(admin, allowed)
         if not available:
             return None
 
@@ -538,13 +539,15 @@ class AgentManager:
             result = await backend.chat_with_tools(
                 user_message, available, execute, extra_context=extra_context + tools.tool_rules(),
                 max_rounds=max_rounds or tool_settings.number("chat", "max_rounds", 3, 1, 6),
-                max_seconds=tool_settings.number("chat", "max_seconds", 25, 5, 60), parallel=not every)
+                max_seconds=tool_settings.number("chat", "max_seconds", 25, 5, 60), parallel=not every,
+                persona_mode=persona_mode)
         except (BadRequestError, NotFoundError, UnprocessableEntityError) as e:
             logger.warning(f"当前模型接口不接受工具调用，改为普通回复: {e}")
             return None
         ws.stats["total_tokens"] += result["tokens"]
         ws.stats["tool_calls"] += result["calls"]
-        return result["content"].replace(tools.NEED_TOOL_MARK, "").strip() or None
+        content = result["content"].replace(tools.NEED_TOOL_MARK, "").strip()
+        return {"content": content, "note": result.get("note")} if content else None
 
     def is_user_blocked(self, user_id: str) -> bool:
         blacklist = self.permissions_config.get("blacklist_users", [])
@@ -1153,8 +1156,10 @@ class AgentManager:
                 reply = await self._handle_tool_chain(user_message, main_backend, sub_backend, user_id,
                                                       allowed=persona.chat, style=persona.context())
             elif sub_active and persona.key == "default":
-                reply = await self._chat_with_tools(user_message, sub_backend, user_id, "", every=True)
-                if reply is None:
+                answer = await self._chat_with_tools(user_message, sub_backend, user_id, "", every=True)
+                if answer:
+                    reply = answer["content"]
+                else:
                     sub_result = await sub_backend.chat(user_message)
                     ws.stats["total_tokens"] += sub_result.get("tokens", 0)
                     reply = sub_result.get("content", "")
@@ -1163,23 +1168,39 @@ class AgentManager:
                 enriched = user_message
                 if kb_results:
                     enriched = user_message + "\n\n相关知识：\n" + "\n---\n".join(kb_results)
-                # 自定义人格按各自勾选的权限走管家流程；原设可以直接用工具
-                mode = tools.chat_mode() if persona.key == "default" else "off"
-                reply = None
+                # 原设可用全部聊天工具（chat 为 None），其他人格只能用自己勾选的
+                custom = persona.key != "default"
+                mode = tools.chat_mode() if persona.chat != () else "off"
+                offered = {m["function"]["name"]
+                           for m in tools.chat_tools(self.can_use_admin_tools(user_id), persona.chat)}
+                options = {"allowed": persona.chat, "persona_mode": custom}
+                tool_ctx = memory_ctx + (tools.persona_hint(persona.chat, offered, "tools") if persona.chat else "")
+                answer = None
                 if mode == "always" or (mode == "auto" and tools.wants_tools(user_message)):
-                    reply = await self._chat_with_tools(enriched, main_backend, user_id, memory_ctx)
-                    mode = "off"          # 已经试过工具，下面的普通回复不再提示
-                if reply is None:
+                    answer = await self._chat_with_tools(enriched, main_backend, user_id, tool_ctx, **options)
+                    mode = "tried"        # 已经试过工具，下面的普通回复不再提示
+                if answer:
+                    reply, note = answer["content"], answer["note"]
+                else:
                     # 普通闲聊仍只调用一次模型，只多带一句提示
-                    if mode == "auto" and tools.chat_tools(False):
+                    if persona.chat:
+                        hint = ("\n\n这一轮工具没能用上（模型接口不支持，或工具都已关闭）。照实说明，不要假装查过或做过。"
+                                if mode == "tried" else tools.persona_hint(persona.chat, offered, mode))
+                        memory_kwargs["extra_context"] = memory_ctx + hint
+                    elif mode == "auto" and tools.chat_tools(False):
                         memory_kwargs = {"extra_context": memory_ctx + tools.CHAT_HINT}
                     main_result = await main_backend.chat(enriched, **memory_kwargs)
                     main_content = main_result["content"]
                     ws.stats["total_tokens"] += main_result.get("tokens", 0)
                     if mode == "auto" and tools.NEED_TOOL_MARK in main_content:
                         main_backend.forget_last_turn()
-                        reply = await self._chat_with_tools(enriched, main_backend, user_id, memory_ctx) \
-                            or "这个要上网查才知道，但现在的模型接口用不了工具。"
+                        answer = await self._chat_with_tools(enriched, main_backend, user_id, tool_ctx, **options)
+                        if answer:
+                            reply, note = answer["content"], answer["note"]
+                        elif custom:
+                            reply = "这个得用工具才能办，但现在的模型接口用不了工具。"
+                        else:
+                            reply = "这个要上网查才知道，但现在的模型接口用不了工具。"
                     elif persona.chat != () and any(kw in main_content for kw in
                                                     ["【调用工具】", sub_name, "帮我查", "帮我算", "帮我搜", "管家"]):
                         reply = await self._handle_tool_chain(user_message, main_backend, sub_backend, user_id,
@@ -1235,7 +1256,7 @@ class AgentManager:
         report = await self._chat_with_tools(f"用户任务：{user_message}\n请执行任务并汇报结果。", sub_backend, user_id, "",
                                              every=True, allowed=allowed, max_rounds=max_rounds)
         if report:
-            final = await main_backend.chat(f"管家汇报如下：\n{report}\n请用你的语气告诉用户结果。",
+            final = await main_backend.chat(f"管家汇报如下：\n{report['content']}\n请用你的语气告诉用户结果。",
                                             extra_context=style, persona_mode=bool(style))
             ws.stats["total_tokens"] += final.get("tokens", 0)
             return final["content"]

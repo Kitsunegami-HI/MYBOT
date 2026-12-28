@@ -131,7 +131,8 @@ class AIBackend:
         }
 
     async def chat_with_tools(self, user_message: str, tools: list, execute, extra_context: str = "",
-                              max_rounds: int = 3, max_seconds: float = 25, parallel: bool = True) -> dict:
+                              max_rounds: int = 3, max_seconds: float = 25, parallel: bool = True,
+                              persona_mode: bool = False) -> dict:
         """
         带工具的一轮对话：模型要用工具就执行并把结果交回去，直到给出回答。
         execute(tool_call) 返回工具结果文本。历史里只存用户原话和最终回答，不存网页正文。
@@ -140,8 +141,12 @@ class AIBackend:
         """
         if not self.client:
             return {"content": "未配置 API Key，请在仪表盘中填入 API Key", "tokens": 0, "calls": 0}
+        system = self.system_prompt
+        if persona_mode:            # 自建人格用自己的说话方式，不带原设的人设，和 chat() 一致
+            from .persona_mind import VOICE
+            system = VOICE
         messages = [{"role": "system", "content":
-                     self.system_prompt + build_memory_context(self.long_memory) + (extra_context or "")}]
+                     system + build_memory_context(self.long_memory) + (extra_context or "")}]
         messages.extend(self.conversation_history[-self.max_history:])
         messages.append({"role": "user", "content": user_message})
         deadline = time.monotonic() + max_seconds
@@ -186,13 +191,17 @@ class AIBackend:
             calls += len(wanted)
             messages.extend({"role": "tool", "tool_call_id": c.id, "content": str(r)}
                             for c, r in zip(wanted, results))
+        note = None
+        if persona_mode:
+            from .persona_mind import split_reply
+            content, note = split_reply(content)
         content = content.strip() or "查了一下，但没能整理出结果，请换个说法再试试。"
         self.total_tokens += tokens
         self.conversation_history.append({"role": "user", "content": user_message})
         self.conversation_history.append({"role": "assistant", "content": content})
         self.conversation_history = self.conversation_history[-self.max_history:]
         self._save_memory()
-        return {"content": content, "tokens": tokens, "calls": calls}
+        return {"content": content, "note": note, "tokens": tokens, "calls": calls}
 
     def forget_last_turn(self):
         """去掉刚写入的一问一答（模型只回了「需要查资料」标记时用）。"""
